@@ -10,6 +10,13 @@
 //! host platform offers, and the sandbox gets an `xclip` stand-in that forwards the requests
 //! Claude Code makes. Only the bytes of the clipboard cross into the container, and only
 //! when asked for.
+//!
+//! On macOS the docker daemon lives in a Linux VM, which changes two things. A unix socket
+//! does not survive the trip through the VM's file sharing, so the bridge listens on loopback
+//! TCP instead, which Docker Desktop, OrbStack and Colima all forward from
+//! `host.docker.internal`; any container can dial that, so the sandbox has to show a token
+//! first. And the CLI binary on the host is a macOS one that cannot run in the container, so
+//! the stand-in speaks the protocol itself in bash instead of calling `sandseal clipboard`.
 pub mod client;
 pub mod host;
 pub mod server;
@@ -20,6 +27,12 @@ use std::path::{Path, PathBuf};
 pub const SOCKET_ENV: &str = "SANDSEAL_CLIPBOARD_SOCKET";
 /// The socket's path inside the container.
 pub const CONTAINER_SOCKET: &str = "/run/sandseal/clipboard.sock";
+/// `host:port` of the TCP bridge, set instead of [`SOCKET_ENV`] on macOS.
+pub const TCP_ENV: &str = "SANDSEAL_CLIPBOARD_TCP";
+/// The token the sandbox sends as `auth <token>` before its request on the TCP bridge.
+pub const TOKEN_ENV: &str = "SANDSEAL_CLIPBOARD_TOKEN";
+/// The name a container on a macOS docker runtime reaches the Mac by.
+pub const MAC_HOST: &str = "host.docker.internal";
 /// Where the `xclip` stand-in is mounted — ahead of `/usr/bin` on PATH.
 pub const SHIM_MOUNT: &str = "/usr/local/bin/xclip";
 /// The stand-in's location in the assets directory.
@@ -28,6 +41,16 @@ pub const SHIM_ASSET: &str = "agents/clipboard/xclip";
 /// Host-side socket path for an instance, so the server and the compose mount cannot disagree.
 pub fn host_socket(tmp_dir: &Path) -> PathBuf {
     tmp_dir.join("clipboard.sock")
+}
+
+/// Where the bridge listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    /// A unix socket bind-mounted into the container: Linux and WSL, where the daemon shares
+    /// the host's filesystem.
+    Socket(PathBuf),
+    /// Loopback TCP, reached from the container through [`MAC_HOST`].
+    Tcp { port: u16, token: String },
 }
 
 /// What the sandbox can ask for. Named by MIME type on the wire, which is also what `xclip -t`

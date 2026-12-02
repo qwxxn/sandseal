@@ -167,4 +167,54 @@ mod tests {
         stream.read_to_end(&mut reply).await.unwrap();
         assert_eq!(reply, b"none\n");
     }
+
+    /// The bash stand-in is the client on macOS; run it against the real TCP server.
+    #[tokio::test]
+    async fn the_bash_stand_in_speaks_the_tcp_protocol() {
+        use super::super::server;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // NUL, newlines and high bytes: whatever a PNG holds must come through untouched.
+        let png: Vec<u8> = b"\x89PNG\r\n\x1a\n\0\0\nok 3\n".iter().copied().chain(0..=255u8).collect();
+        let _bridge = server::spawn_tcp(
+            listener,
+            server::tests::Fixed { image: Some(png.clone()), text: None },
+            "s3cret".to_string(),
+        );
+        let shim = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents/clipboard/xclip");
+        let xclip = |args: &'static str, token: &'static str| {
+            let shim = shim.clone();
+            async move {
+                tokio::process::Command::new("bash")
+                    .arg(&shim)
+                    .args(args.split_whitespace())
+                    .env(super::super::TCP_ENV, format!("127.0.0.1:{port}"))
+                    .env(super::super::TOKEN_ENV, token)
+                    .output()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let out = xclip("-selection clipboard -t image/png -o", "s3cret").await;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.stdout, png);
+
+        let out = xclip("-selection clipboard -t TARGETS -o", "s3cret").await;
+        assert_eq!(out.stdout, b"image/png\n");
+
+        // Nothing of that kind: exit 1 and silence, the way xclip answers.
+        let out = xclip("-selection clipboard -t text/plain -o", "s3cret").await;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty() && out.stderr.is_empty());
+
+        let out = xclip("-selection clipboard -t image/bmp -o", "s3cret").await;
+        assert_eq!(out.status.code(), Some(1));
+
+        let out = xclip("-selection clipboard -t image/png -o", "wrong").await;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not authorized"));
+    }
 }

@@ -1,21 +1,24 @@
-//! The host side: a unix socket in the instance tmp dir, answering one request per connection.
+//! The host side: one request per connection, over a unix socket in the instance tmp dir or,
+//! on macOS, loopback TCP behind a token.
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use super::host::HostClipboard;
-use super::{Request, Response, Target};
+use super::{Endpoint, Request, Response, Target};
 
 /// A client that connects and says nothing is not allowed to hold a connection open forever.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Requests are a few words; anything longer is not one, and is not read into memory.
+const MAX_LINE: u64 = 256;
 
 /// Where the clipboard comes from. The host implementation shells out to platform tools;
 /// tests substitute a fixed one.
@@ -26,7 +29,7 @@ pub trait Source: Send + Sync + 'static {
 
 /// A bridge serving the host clipboard, alive until the handle is dropped or aborted.
 pub struct Bridge {
-    pub socket: PathBuf,
+    pub endpoint: Endpoint,
     task: JoinHandle<()>,
 }
 
@@ -39,7 +42,7 @@ impl Bridge {
 /// Starts serving the host clipboard for one sandbox, or explains why it cannot.
 ///
 /// Never fatal: a sandbox without image paste is still a sandbox, so the platform having no
-/// clipboard tool the CLI knows, or the socket failing to bind, degrades to "no bridge".
+/// clipboard tool the CLI knows, or the listener failing to bind, degrades to "no bridge".
 pub fn start(tmp_dir: &Path) -> Option<Bridge> {
     let Some(host) = HostClipboard::detect() else {
         debug!("clipboard bridge unavailable: no clipboard reader for this platform");
@@ -47,14 +50,35 @@ pub fn start(tmp_dir: &Path) -> Option<Bridge> {
     };
     debug!("clipboard bridge reads the {:?} clipboard", host.platform());
 
-    let socket = super::host_socket(tmp_dir);
-    match bind(&socket) {
-        Ok(listener) => Some(Bridge { socket, task: spawn(listener, host) }),
+    let started = if cfg!(target_os = "macos") {
+        start_tcp(host)
+    } else {
+        let socket = super::host_socket(tmp_dir);
+        bind(&socket).map(|listener| Bridge { endpoint: Endpoint::Socket(socket), task: spawn(listener, host) })
+    };
+    match started {
+        Ok(bridge) => Some(bridge),
         Err(err) => {
             warn!("clipboard bridge disabled, image paste will not work in the sandbox: {err:#}");
             None
         }
     }
+}
+
+fn start_tcp(host: HostClipboard) -> Result<Bridge> {
+    // Loopback only: the docker runtimes on macOS forward host.docker.internal to it, and
+    // nothing off the machine can reach it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").context("cannot listen on loopback")?;
+    listener.set_nonblocking(true)?;
+    let listener = TcpListener::from_std(listener)?;
+    let port = listener.local_addr()?.port();
+    let token = new_token();
+    let task = spawn_tcp(listener, host, token.clone());
+    Ok(Bridge { endpoint: Endpoint::Tcp { port, token }, task })
+}
+
+fn new_token() -> String {
+    rand::random::<[u8; 32]>().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Binds the socket, owner-only: the sandbox runs as the same uid, and nobody else on the
@@ -76,7 +100,7 @@ pub fn spawn<S: Source>(listener: UnixListener, source: S) -> JoinHandle<()> {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
-                    tokio::spawn(serve(stream, Arc::clone(&source)));
+                    tokio::spawn(serve(stream, Arc::clone(&source), None));
                 }
                 Err(err) => {
                     debug!("clipboard bridge accept failed: {err}");
@@ -87,19 +111,71 @@ pub fn spawn<S: Source>(listener: UnixListener, source: S) -> JoinHandle<()> {
     })
 }
 
-async fn serve<S: Source>(mut stream: UnixStream, source: Arc<S>) {
-    let (reader, mut writer) = stream.split();
-    let mut line = String::new();
-    let read = tokio::time::timeout(REQUEST_TIMEOUT, BufReader::new(reader).read_line(&mut line)).await;
-    let response = match read {
-        Ok(Ok(_)) => answer(&line, source.as_ref()).await,
-        Ok(Err(err)) => Response::Error(format!("unreadable request: {err}")),
+/// Any container on the machine can dial the TCP bridge, so every connection must open
+/// with `auth <token>`.
+pub fn spawn_tcp<S: Source>(listener: TcpListener, source: S, token: String) -> JoinHandle<()> {
+    let source = Arc::new(source);
+    let token: Arc<str> = token.into();
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    tokio::spawn(serve(stream, Arc::clone(&source), Some(Arc::clone(&token))));
+                }
+                Err(err) => {
+                    debug!("clipboard bridge accept failed: {err}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    })
+}
+
+async fn serve<T, S>(stream: T, source: Arc<S>, token: Option<Arc<str>>)
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+    S: Source,
+{
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut reader = BufReader::new(reader);
+    let request = tokio::time::timeout(REQUEST_TIMEOUT, read_request(&mut reader, token.as_deref())).await;
+    let response = match request {
+        Ok(Ok(line)) => answer(&line, source.as_ref()).await,
+        Ok(Err(why)) => Response::Error(why),
         Err(_) => Response::Error("no request received".to_string()),
     };
     if let Err(err) = writer.write_all(&response.encode()).await {
         debug!("clipboard bridge reply failed: {err}");
     }
     let _ = writer.shutdown().await;
+}
+
+/// The request line, after the auth line when a token is required.
+async fn read_request<R: AsyncBufRead + Unpin>(reader: &mut R, token: Option<&str>) -> Result<String, String> {
+    if let Some(expected) = token {
+        let line = read_line(reader).await?;
+        let given = line.trim_end_matches(['\r', '\n']).strip_prefix("auth ").unwrap_or("");
+        if !same_secret(given.as_bytes(), expected.as_bytes()) {
+            return Err("not authorized".to_string());
+        }
+    }
+    read_line(reader).await
+}
+
+async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<String, String> {
+    let mut line = String::new();
+    reader
+        .take(MAX_LINE)
+        .read_line(&mut line)
+        .await
+        .map_err(|err| format!("unreadable request: {err}"))?;
+    Ok(line)
+}
+
+/// Compares without stopping at the first wrong byte, so the reply time says nothing about
+/// how much of a guessed token was right.
+fn same_secret(given: &[u8], expected: &[u8]) -> bool {
+    given.len() == expected.len() && given.iter().zip(expected).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 async fn answer<S: Source>(line: &str, source: &S) -> Response {
@@ -181,6 +257,43 @@ pub(crate) mod tests {
         let text_only = Fixed { image: None, text: Some("hi".into()) };
         assert_eq!(answer("get image/png\n", &text_only).await, Response::None);
         assert_eq!(answer("get text/plain\n", &text_only).await, Response::Ok(b"hi".to_vec()));
+    }
+
+    async fn tcp_bridge(image: Option<Vec<u8>>) -> (u16, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = spawn_tcp(listener, Fixed { image, text: None }, "s3cret".to_string());
+        (port, task)
+    }
+
+    async fn ask_tcp(port: u16, message: &[u8]) -> Vec<u8> {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(message).await.unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).await.unwrap();
+        reply
+    }
+
+    #[tokio::test]
+    async fn the_tcp_bridge_answers_whoever_shows_the_token() {
+        let (port, _task) = tcp_bridge(Some(b"\x89PNG".to_vec())).await;
+        let reply = ask_tcp(port, b"auth s3cret\nget image/png\n").await;
+        assert_eq!(reply, Response::Ok(b"\x89PNG".to_vec()).encode());
+    }
+
+    #[tokio::test]
+    async fn the_tcp_bridge_refuses_everyone_else() {
+        let (port, _task) = tcp_bridge(Some(b"\x89PNG".to_vec())).await;
+        for message in [&b"get image/png\n"[..], b"auth wrong\nget image/png\n", b"auth s3cre\nget image/png\n"] {
+            assert_eq!(ask_tcp(port, message).await, b"error not authorized\n");
+        }
+    }
+
+    #[test]
+    fn tokens_are_long_and_fresh() {
+        let (a, b) = (new_token(), new_token());
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
     }
 
     #[tokio::test]

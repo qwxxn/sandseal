@@ -39,9 +39,9 @@ pub struct ComposeContext<'a> {
     pub script_dir: &'a Path,
     /// Memory credential for this session, when the account has memory. None = no memory.
     pub memory: Option<&'a crate::memory::session::MemorySession>,
-    /// Host path of the clipboard bridge socket, when the bridge is serving. None = no
-    /// clipboard in the sandbox.
-    pub clipboard_socket: Option<&'a Path>,
+    /// Where the clipboard bridge listens, when it is serving. None = no clipboard in the
+    /// sandbox.
+    pub clipboard: Option<&'a crate::clipboard::Endpoint>,
 }
 
 /// Generate docker-compose override YAML for a sandbox instance.
@@ -132,9 +132,12 @@ pub fn generate_compose_override(ctx: &ComposeContext) -> Result<String> {
     }
 
     // Clipboard bridge: the socket (writable — connecting needs write access to the socket
-    // inode) and the `xclip` stand-in that forwards the agent's requests to it.
-    if let Some(socket) = ctx.clipboard_socket {
-        volumes.push(format!("{}:{}", socket.display(), crate::clipboard::CONTAINER_SOCKET));
+    // inode), unless it is reached over TCP, and the `xclip` stand-in that forwards the
+    // agent's requests to it.
+    if let Some(endpoint) = ctx.clipboard {
+        if let crate::clipboard::Endpoint::Socket(socket) = endpoint {
+            volumes.push(format!("{}:{}", socket.display(), crate::clipboard::CONTAINER_SOCKET));
+        }
         let shim = ctx.script_dir.join(crate::clipboard::SHIM_ASSET);
         if shim.is_file() {
             volumes.push(format!("{}:{}:ro", shim.display(), crate::clipboard::SHIM_MOUNT));
@@ -144,8 +147,10 @@ pub fn generate_compose_override(ctx: &ComposeContext) -> Result<String> {
     }
 
     // The memory and clipboard bridges are this same binary, so mount it in. Read-only: the
-    // agent has no business rewriting the tool that carries its credential.
-    if ctx.memory.is_some() || ctx.clipboard_socket.is_some() {
+    // agent has no business rewriting the tool that carries its credential. The TCP
+    // clipboard bridge does without it: the stand-in speaks the protocol itself.
+    let socket_clipboard = matches!(ctx.clipboard, Some(crate::clipboard::Endpoint::Socket(_)));
+    if ctx.memory.is_some() || socket_clipboard {
         match std::env::current_exe() {
             Ok(exe) => volumes.push(format!("{}:/usr/local/bin/sandseal:ro", exe.display())),
             Err(err) => tracing::warn!("cannot locate own binary, in-sandbox bridges unavailable: {err}"),
@@ -180,11 +185,21 @@ pub fn generate_compose_override(ctx: &ComposeContext) -> Result<String> {
         );
     }
 
-    if ctx.clipboard_socket.is_some() {
-        environment.insert(
-            crate::clipboard::SOCKET_ENV.to_string(),
-            crate::clipboard::CONTAINER_SOCKET.to_string(),
-        );
+    match ctx.clipboard {
+        Some(crate::clipboard::Endpoint::Socket(_)) => {
+            environment.insert(
+                crate::clipboard::SOCKET_ENV.to_string(),
+                crate::clipboard::CONTAINER_SOCKET.to_string(),
+            );
+        }
+        Some(crate::clipboard::Endpoint::Tcp { port, token }) => {
+            environment.insert(
+                crate::clipboard::TCP_ENV.to_string(),
+                format!("{}:{port}", crate::clipboard::MAC_HOST),
+            );
+            environment.insert(crate::clipboard::TOKEN_ENV.to_string(), token.clone());
+        }
+        None => {}
     }
 
     // Runtime package log path (for auto-suggest after exit)
@@ -372,7 +387,7 @@ mod tests {
             tmp_dir: project_dir,
             script_dir,
             memory: None,
-            clipboard_socket: None,
+            clipboard: None,
         }
     }
 
@@ -421,14 +436,37 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let settings = Settings::default();
         let socket = project.path().join("clipboard.sock");
+        let endpoint = crate::clipboard::Endpoint::Socket(socket.clone());
         let mut ctx = context(script_dir.path(), project.path(), &settings);
-        ctx.clipboard_socket = Some(&socket);
+        ctx.clipboard = Some(&endpoint);
         let yaml = generate_compose_override(&ctx).unwrap();
 
         assert!(yaml.contains(&format!("{}:/run/sandseal/clipboard.sock\"", socket.display())), "{yaml}");
         assert!(yaml.contains("agents/clipboard/xclip:/usr/local/bin/xclip:ro"), "{yaml}");
         assert!(yaml.contains("SANDSEAL_CLIPBOARD_SOCKET: \"/run/sandseal/clipboard.sock\""), "{yaml}");
         assert!(yaml.contains("/usr/local/bin/sandseal:ro"), "the client is the sandseal binary:\n{yaml}");
+    }
+
+    #[test]
+    fn the_tcp_clipboard_bridge_needs_no_socket_and_no_host_binary() {
+        let script_dir = script_dir_with_agent();
+        std::fs::create_dir_all(script_dir.path().join("agents/clipboard")).unwrap();
+        std::fs::write(script_dir.path().join("agents/clipboard/xclip"), "#!/bin/bash\n").unwrap();
+
+        let project = tempfile::tempdir().unwrap();
+        let settings = Settings::default();
+        let endpoint = crate::clipboard::Endpoint::Tcp { port: 41234, token: "t0k3n".to_string() };
+        let mut ctx = context(script_dir.path(), project.path(), &settings);
+        ctx.clipboard = Some(&endpoint);
+        let yaml = generate_compose_override(&ctx).unwrap();
+
+        assert!(yaml.contains("agents/clipboard/xclip:/usr/local/bin/xclip:ro"), "{yaml}");
+        assert!(yaml.contains("SANDSEAL_CLIPBOARD_TCP: \"host.docker.internal:41234\""), "{yaml}");
+        assert!(yaml.contains("SANDSEAL_CLIPBOARD_TOKEN: \"t0k3n\""), "{yaml}");
+        assert!(!yaml.contains("clipboard.sock"), "{yaml}");
+        // On macOS the host binary is a Mach-O one; mounting it would give the stand-in
+        // something it cannot exec.
+        assert!(!yaml.contains("/usr/local/bin/sandseal"), "{yaml}");
     }
 
     #[test]

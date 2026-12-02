@@ -447,7 +447,8 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
     }
 
     // Clipboard bridge. Bound before the override is written, since compose bind-mounts the
-    // socket file and a path that does not exist yet would become an empty directory.
+    // socket file (a path that does not exist yet would become an empty directory) and the
+    // TCP bridge's port is only known once it is bound.
     let clipboard = if settings.clipboard_enabled() {
         crate::clipboard::server::start(&tmp_path)
     } else {
@@ -469,7 +470,7 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
         tmp_dir: &tmp_path,
         script_dir: &script_dir,
         memory: memory.as_ref(),
-        clipboard_socket: clipboard.as_ref().map(|bridge| bridge.socket.as_path()),
+        clipboard: clipboard.as_ref().map(|bridge| &bridge.endpoint),
     };
 
     let override_yaml = compose::generate_compose_override(&compose_ctx)?;

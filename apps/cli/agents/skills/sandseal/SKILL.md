@@ -287,8 +287,10 @@ changes at all, the terminal is dropping it rather than sandseal: tmux needs
 
 By default the sandbox can read the host clipboard, which is what makes pasting an image
 into the agent (Ctrl+V) work. There is no display inside the container for Claude Code's
-`xclip` to talk to, so the CLI serves the clipboard over a socket in the instance tmp dir and
-`/usr/local/bin/xclip` in the container is a stand-in that forwards the requests to it. Only
+`xclip` to talk to, so the CLI serves the clipboard over a socket in the instance tmp dir (on a
+macOS host: a loopback TCP port reached as `host.docker.internal`, guarded by a token in
+`SANDSEAL_CLIPBOARD_TOKEN`) and `/usr/local/bin/xclip` in the container is a stand-in that
+forwards the requests to it. Only
 the bytes asked for cross into the sandbox — not the display, not the Windows drive on WSL.
 Read-only: `xclip -i` (copying out of the sandbox) is not bridged.
 

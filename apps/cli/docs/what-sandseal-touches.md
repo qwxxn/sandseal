@@ -40,6 +40,11 @@ the container*). That is `powershell.exe` on WSL, `xclip` or `wl-paste` on Linux
 `osascript` / `pbpaste` on macOS — the same tools Claude Code uses natively for an image
 paste. Nothing is installed; a missing tool means the sandbox sees an empty clipboard.
 
+On macOS that bridge is the one network listener the CLI opens: a TCP port on `127.0.0.1`
+(random, one per sandbox, closed when the sandbox stops). The docker runtime forwards it to
+the container as `host.docker.internal`; other containers can dial it too, so every request
+must carry a per-sandbox random token, and nothing off the machine can reach loopback.
+
 ### `~/.config/sandseal/auth.json`
 
 Your account token, written by `sandseal login`. Deliberately **not** under `~/.sandseal/` — it
@@ -161,8 +166,8 @@ sandbox applies to that instance only; put it in `dependencies` to make it perma
 | `workspace.dir` | rw/ro | An additional directory tree, for working across sibling repositories. |
 | `~/.sandseal/settings.json` | **ro** | Machine defaults, readable but not writable. |
 | `/opt/sandseal/skills` | ro | Bundled skills, copied into the agent home at startup. |
-| `/usr/local/bin/sandseal` | ro | The Sandseal binary itself, mounted so the in-container memory and clipboard bridges can run. Only when memory or the clipboard bridge is on. |
-| `/run/sandseal/clipboard.sock` | rw | The clipboard bridge: a socket the CLI serves the host clipboard on, so pasting an image into the agent works. Read-only by protocol — the sandbox can ask what the clipboard holds and fetch it, never set it. Only the requested bytes cross in; the display and, on WSL, the Windows drive stay outside. Off with `{"clipboard": {"enabled": false}}`. |
+| `/usr/local/bin/sandseal` | ro | The Sandseal binary itself, mounted so the in-container memory and clipboard bridges can run. Only when memory or the socket clipboard bridge (Linux, WSL) is on. |
+| `/run/sandseal/clipboard.sock` | rw | The clipboard bridge: a socket the CLI serves the host clipboard on, so pasting an image into the agent works. Read-only by protocol — the sandbox can ask what the clipboard holds and fetch it, never set it. Only the requested bytes cross in; the display and, on WSL, the Windows drive stay outside. Off with `{"clipboard": {"enabled": false}}`. Not on macOS, where the bridge is loopback TCP instead (see *Programs the CLI runs on the host*). |
 | `/usr/local/bin/xclip` | ro | An `xclip` stand-in that forwards the agent's clipboard requests to the bridge. Only with the bridge. |
 | `/var/run/docker.sock` | rw | **Only if `docker.passthrough` is enabled.** Full Docker access — that is host-level privilege, so turn it on deliberately. |
 | `/tmp/prestart-scripts` | ro | Your prestart hook scripts. |
