@@ -275,14 +275,87 @@ install_docker_linux() {
     fi
 }
 
+# Docker on a Mac without Docker Desktop: Colima runs the daemon in a small VM, the rest is
+# the plain CLI and its plugins, all from Homebrew.
+install_docker_macos() {
+    have brew || { warn "Homebrew is required to install Docker automatically: https://brew.sh"; return 1; }
+    info "Installing Colima and the Docker CLI via Homebrew ..."
+    brew install colima docker docker-compose docker-buildx || return 1
+
+    # Homebrew installs the plugins outside the docker CLI's search path; without them
+    # `docker compose` does not exist and every build skips the apt cache.
+    local plugins="${HOME}/.docker/cli-plugins" prefix
+    prefix="$(brew --prefix)"
+    mkdir -p "${plugins}"
+    ln -sfn "${prefix}/opt/docker-compose/bin/docker-compose" "${plugins}/docker-compose"
+    ln -sfn "${prefix}/opt/docker-buildx/bin/docker-buildx" "${plugins}/docker-buildx"
+    ok "docker compose and buildx linked into ${plugins}"
+
+    start_colima
+}
+
+# As a Homebrew service, so the daemon is back after every login without anyone thinking of it.
+start_colima() {
+    info "Starting Colima (the first start downloads its VM image, give it a few minutes) ..."
+    brew services start colima || return 1
+    # brew services returns at once; the VM and the docker context come up after it.
+    local i
+    for i in $(seq 1 120); do
+        if docker info &>/dev/null; then
+            ok "Docker is ready (Colima, starts at login)"
+            check_compose
+            return 0
+        fi
+        sleep 2
+    done
+    warn "Colima did not come up in 4 minutes. Check: colima status; colima start"
+    return 1
+}
+
+# Asks, or follows --with-docker / --no-docker, before running the installer step $1.
+offer() {
+    local question=$1 step=$2 manual=$3
+    case "${INSTALL_DOCKER}" in
+        1) "${step}" || warn "  Do it by hand: ${manual}" ;;
+        0) warn "  ${manual}" ;;
+        *)
+            if confirm "${question}"; then
+                "${step}" || warn "  Do it by hand: ${manual}"
+            else
+                warn "  Later: ${manual}"
+            fi
+            ;;
+    esac
+}
+
+# Sandseal drives everything through `docker compose`; a CLI without the plugin fails late.
+check_compose() {
+    docker compose version &>/dev/null && return 0
+    warn "The docker compose plugin is missing — sandseal start needs it."
+    if [[ "$(uname -s)" == "Darwin" ]] && have brew; then
+        warn "  brew install docker-compose && mkdir -p ~/.docker/cli-plugins && \\"
+        warn "    ln -sfn \"\$(brew --prefix)/opt/docker-compose/bin/docker-compose\" ~/.docker/cli-plugins/docker-compose"
+    else
+        warn "  https://docs.docker.com/compose/install/linux/"
+    fi
+}
+
 check_docker() {
     if have docker; then
         if docker info &>/dev/null; then
             ok "Docker is ready"
+            check_compose
         else
             warn "Docker is installed but the daemon is not reachable."
-            if [[ "$(uname -s)" == "Darwin" ]]; then
-                warn "  Start Docker Desktop, then run: sandseal start"
+            if [[ "$(uname -s)" == "Darwin" && ( -d /Applications/Docker.app || -d /Applications/OrbStack.app ) ]]; then
+                warn "  Start Docker Desktop or OrbStack, then run: sandseal start"
+            elif [[ "$(uname -s)" == "Darwin" ]] && have colima; then
+                offer "Start Colima now, and at every login?" start_colima "brew services start colima"
+            elif [[ "$(uname -s)" == "Darwin" ]]; then
+                # The docker CLI alone (brew install docker) has no daemon to talk to.
+                warn "  The docker CLI needs a runtime: Docker Desktop, OrbStack or Colima."
+                offer "Install Colima (no Docker Desktop needed) via Homebrew?" install_docker_macos \
+                    "brew install colima docker-compose docker-buildx && brew services start colima"
             elif grep -qi microsoft /proc/version 2>/dev/null; then
                 warn "  On WSL: start Docker Desktop and enable WSL integration for this distro."
             else
@@ -296,8 +369,8 @@ check_docker() {
     warn "Docker not found — sandseal needs it to run sandboxes."
 
     if [[ "$(uname -s)" == "Darwin" ]]; then
-        warn "  Install Docker Desktop: https://docs.docker.com/desktop/install/mac-install/"
-        have brew && warn "  or: brew install --cask docker"
+        offer "Install Docker via Colima (no Docker Desktop needed) with Homebrew?" install_docker_macos \
+            "brew install colima docker docker-compose docker-buildx && brew services start colima (or Docker Desktop / OrbStack)"
         return 0
     fi
     if grep -qi microsoft /proc/version 2>/dev/null; then

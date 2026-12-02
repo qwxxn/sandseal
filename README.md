@@ -28,7 +28,9 @@ for another project: `sandseal start ~/code/other-project`.
 
 The installer downloads the binary for your platform, verifies its SHA256, puts it on
 your `PATH` and checks that Docker is usable — offering to install it if it is missing.
-Re-running it upgrades in place. Linux and macOS are supported natively; on Windows run
+On macOS that means [Colima](https://github.com/abiosoft/colima) from Homebrew, started at
+login, with the `docker compose` and `buildx` plugins; Docker Desktop and OrbStack work too,
+and are left alone when present. Re-running it upgrades in place. Linux and macOS are supported natively; on Windows run
 it inside WSL2.
 
 ```bash

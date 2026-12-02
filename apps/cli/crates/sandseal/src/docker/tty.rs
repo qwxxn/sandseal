@@ -32,13 +32,42 @@ pub fn host_terminal_size() -> Option<(u16, u16)> {
 /// Returns `None` (with a debug log) on failure — resize is best-effort and
 /// must never prevent a session from starting.
 pub fn connect() -> Option<Docker> {
-    match Docker::connect_with_local_defaults() {
+    let connected = match context_socket() {
+        Some(socket) => Docker::connect_with_socket(&socket, 120, bollard::API_DEFAULT_VERSION),
+        None => Docker::connect_with_local_defaults(),
+    };
+    match connected {
         Ok(docker) => Some(docker),
         Err(e) => {
             debug!("docker API connect failed, terminal resize disabled: {e}");
             None
         }
     }
+}
+
+/// The socket of the active docker context. bollard only reads `DOCKER_HOST` and otherwise
+/// assumes /var/run/docker.sock, while Colima (and OrbStack without its symlink) register
+/// their daemon as a docker context, which the docker CLI follows — so the CLI would work
+/// and resize would not.
+fn context_socket() -> Option<String> {
+    if std::env::var_os("DOCKER_HOST").is_some() {
+        return None;
+    }
+    let out = std::process::Command::new("docker")
+        .args(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    unix_socket(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Only a unix socket: a context pointing at tcp:// or ssh:// is left to the defaults.
+fn unix_socket(endpoint: &str) -> Option<String> {
+    let endpoint = endpoint.trim();
+    endpoint.starts_with("unix://").then(|| endpoint.to_string())
 }
 
 /// Push a new TTY size to the container. Errors are swallowed: a failed resize
@@ -50,5 +79,18 @@ pub async fn resize(docker: &Docker, container: &str, rows: u16, cols: u16) {
         .build();
     if let Err(e) = docker.resize_container_tty(container, opts).await {
         debug!("container resize to {rows}x{cols} failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_colima_context_resolves_to_its_socket() {
+        assert_eq!(
+            super::unix_socket("unix:///Users/me/.colima/default/docker.sock\n"),
+            Some("unix:///Users/me/.colima/default/docker.sock".to_string())
+        );
+        assert_eq!(super::unix_socket("ssh://me@host"), None);
+        assert_eq!(super::unix_socket(""), None);
     }
 }
