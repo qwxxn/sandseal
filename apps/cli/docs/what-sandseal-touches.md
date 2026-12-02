@@ -26,8 +26,10 @@ changes you review with `git diff`.
 | `state.json` | `sandseal config use` | Which profile is active machine-wide. Machine-local. |
 | `tmp/<random>/` | `sandseal start` | Per-instance scratch: the generated compose override, rendered memory config, prestart scripts, the clipboard bridge socket (`clipboard.sock`, owner-only), and placeholder directories used to mask excluded paths. One directory per sandbox run. |
 | `instances/<instance>.json` | `sandseal start` | One record per running sandbox — which containers, tmp dir and session belong to it. The CLI holds an exclusive `flock` on it while the sandbox runs, so a record whose lock is free identifies a sandbox whose CLI is gone. Deleted on a clean exit, collected by `sandseal gc` otherwise. |
-| `clipboard-share.sock` | `sandseal clipboard-share` | This machine's clipboard, served (owner-only) for as long as the command runs, so SSH can forward it to a remote. Removed when it stops. |
-| `clipboard-remote.sock` | `ssh` (`RemoteForward`) | The clipboard of the machine you connect from, forwarded by SSH. Only exists if you set up the forward; a sandbox started in an SSH session reads it ahead of this machine's clipboard. Sandseal never creates it. |
+| `clipboard-share.json` | `sandseal clipboard-share` | Port and token that SSH remotes reach this machine's clipboard with. Owner-only. Created on first use. |
+| `clipboard-share.sock` | `sandseal clipboard-share` | This machine's clipboard, served (owner-only, token required) for as long as the command or its background service runs. Removed when it stops. |
+| `clipboard-share.log` | LaunchAgent (macOS) | Output of the background service `clipboard-share setup` installs. |
+| `clipboard-remote.json` | `clipboard-share setup` on the machine you connect from | On an SSH remote: the port and token of the forwarded clipboard. A sandbox started in an SSH session reads that clipboard ahead of this machine's. Owner-only. |
 | `keys/identity.key`, `keys/identity.pub` | `sandseal pair` / `connect` | Keypair identifying this machine to the dashboard for end-to-end encrypted remote sessions. Created on first use of a remote feature, not at install time. |
 
 Only `settings.json` is created up front. The rest appear when you first use the feature that
@@ -47,9 +49,16 @@ On macOS that bridge is the one network listener the CLI opens: a TCP port on `1
 the container as `host.docker.internal`; other containers can dial it too, so every request
 must carry a per-sandbox random token, and nothing off the machine can reach loopback.
 
-Started in an SSH session, the bridge asks the clipboard forwarded to
-`~/.sandseal/clipboard-remote.sock` first (see `sandseal clipboard-share`), and runs the local
-tools above only when nothing is forwarded.
+Started in an SSH session, the bridge asks the clipboard forwarded to it by
+`sandseal clipboard-share setup` first (`127.0.0.1:<port>` from `~/.sandseal/clipboard-remote.json`),
+and runs the local tools above only when nothing is forwarded.
+
+`sandseal clipboard-share setup <host>` and `remove <host>` are the only commands that touch
+files outside `~/.sandseal`, and only these: a marked block in `~/.ssh/config`
+(`# >>> sandseal clipboard-share <host>` … `# <<<`) holding the `RemoteForward`, and on macOS
+`~/Library/LaunchAgents/io.sandseal.clipboard-share.plist`, loaded with `launchctl`. They run
+`ssh <host>` to write or delete `~/.sandseal/clipboard-remote.json` on the remote. Nothing is
+changed on the remote's SSH server.
 
 ### `~/.config/sandseal/auth.json`
 

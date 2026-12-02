@@ -49,9 +49,9 @@ pub fn start(tmp_dir: &Path) -> Option<Bridge> {
         debug!("clipboard bridge reads the {:?} clipboard", host.platform());
     }
     // In an SSH session the clipboard the user pastes from is on the other end of it.
-    if let Some(socket) = super::upstream::forwarded_socket() {
-        debug!("SSH session: the clipboard forwarded to {} goes first", socket.display());
-        return listen(tmp_dir, super::upstream::Upstream::new(socket, host));
+    if let Some(pairing) = super::upstream::forwarded() {
+        debug!("SSH session: the clipboard forwarded to port {} goes first", pairing.port);
+        return listen(tmp_dir, super::upstream::Upstream::new(pairing, host));
     }
     let Some(host) = host else {
         debug!("clipboard bridge unavailable: no clipboard reader for this platform");
@@ -65,7 +65,7 @@ fn listen<S: Source>(tmp_dir: &Path, source: S) -> Option<Bridge> {
         start_tcp(source)
     } else {
         let socket = super::host_socket(tmp_dir);
-        bind(&socket).map(|listener| Bridge { endpoint: Endpoint::Socket(socket), task: spawn(listener, source) })
+        bind(&socket).map(|listener| Bridge { endpoint: Endpoint::Socket(socket), task: spawn(listener, source, None) })
     };
     match started {
         Ok(bridge) => Some(bridge),
@@ -88,7 +88,7 @@ fn start_tcp<S: Source>(source: S) -> Result<Bridge> {
     Ok(Bridge { endpoint: Endpoint::Tcp { port, token }, task })
 }
 
-fn new_token() -> String {
+pub fn new_token() -> String {
     rand::random::<[u8; 32]>().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -105,13 +105,16 @@ pub fn bind(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-pub fn spawn<S: Source>(listener: UnixListener, source: S) -> JoinHandle<()> {
+/// `token` is for a socket others reach through a forward: the share socket SSH carries to
+/// a remote. A sandbox's own socket needs none — only it has the path.
+pub fn spawn<S: Source>(listener: UnixListener, source: S, token: Option<String>) -> JoinHandle<()> {
     let source = Arc::new(source);
+    let token: Option<Arc<str>> = token.map(Into::into);
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
-                    tokio::spawn(serve(stream, Arc::clone(&source), None));
+                    tokio::spawn(serve(stream, Arc::clone(&source), token.clone()));
                 }
                 Err(err) => {
                     debug!("clipboard bridge accept failed: {err}");

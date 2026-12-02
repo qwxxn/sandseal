@@ -19,7 +19,9 @@
 //! the stand-in speaks the protocol itself in bash instead of calling `sandseal clipboard`.
 pub mod client;
 pub mod host;
+pub mod launch_agent;
 pub mod server;
+pub mod setup;
 pub mod share;
 pub mod upstream;
 

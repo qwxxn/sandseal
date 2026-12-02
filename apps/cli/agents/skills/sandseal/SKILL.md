@@ -300,7 +300,7 @@ read a password sitting on the clipboard. If image paste does nothing with the b
 check `xclip -selection clipboard -t TARGETS -o` inside the sandbox: it lists what the host
 clipboard currently offers, and exits 1 with a message when the bridge is not reachable.
 Over SSH the host clipboard is the remote's, not the one in front of the user: they need
-`sandseal clipboard-share` running on their own machine plus the `RemoteForward` it prints.
+`sandseal clipboard-share setup <host>` run once on their own machine, then a reconnect.
 
 ## Which command applies the change
 

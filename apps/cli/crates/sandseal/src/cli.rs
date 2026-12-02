@@ -49,8 +49,8 @@ pub enum Command {
     /// Clipboard bridge client used inside the sandbox (what the `xclip` stand-in runs)
     #[command(hide = true, disable_help_flag = true)]
     Clipboard(ClipboardArgs),
-    /// Share this machine's clipboard with sandboxes on a remote host you reach over SSH
-    ClipboardShare,
+    /// Share this machine's clipboard with sandboxes on remote hosts you reach over SSH
+    ClipboardShare(ClipboardShareArgs),
     /// Update Sandseal to the latest release
     Update(UpdateArgs),
 }
@@ -98,6 +98,25 @@ pub struct ClipboardArgs {
     /// xclip-style arguments, e.g. `-selection clipboard -t image/png -o`
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
     pub args: Vec<String>,
+}
+
+#[derive(Parser)]
+pub struct ClipboardShareArgs {
+    /// Without a subcommand: serve the clipboard in the foreground until Ctrl+C
+    #[command(subcommand)]
+    pub command: Option<ClipboardShareCommand>,
+}
+
+#[derive(Subcommand)]
+pub enum ClipboardShareCommand {
+    /// Paste from this machine in sandboxes on HOST: sets up the SSH forward, the remote's
+    /// half and (macOS) a background service
+    Setup {
+        /// The host as you SSH to it (an alias from ~/.ssh/config works)
+        host: String,
+    },
+    /// Undo setup for HOST
+    Remove { host: String },
 }
 
 #[derive(Parser)]

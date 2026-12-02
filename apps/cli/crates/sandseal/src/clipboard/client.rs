@@ -8,7 +8,7 @@
 use std::io::Write;
 
 use anyhow::{Context, Result, bail};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use super::{Header, Request, Response, SOCKET_ENV, Target};
@@ -40,7 +40,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
     let stream = UnixStream::connect(&socket)
         .await
         .with_context(|| format!("cannot reach the clipboard bridge at {}", socket.to_string_lossy()))?;
-    match exchange(stream, request).await? {
+    match exchange(stream, None, request).await? {
         Some(body) => {
             let mut out = std::io::stdout().lock();
             out.write_all(&body)?;
@@ -52,9 +52,15 @@ pub async fn run(args: &[String]) -> Result<i32> {
 }
 
 /// One request over a connected bridge: the bytes, or None when the clipboard holds nothing
-/// of that kind. Also how a bridge on a remote host asks the clipboard it is forwarded to.
-pub async fn exchange(mut stream: UnixStream, request: Request) -> Result<Option<Vec<u8>>> {
-    stream.write_all(request.encode().as_bytes()).await?;
+/// of that kind. Also how a bridge on a remote host asks the clipboard forwarded to it, which
+/// wants its token first.
+pub async fn exchange<T>(mut stream: T, token: Option<&str>, request: Request) -> Result<Option<Vec<u8>>>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut message = token.map(|t| format!("auth {t}\n")).unwrap_or_default();
+    message.push_str(&request.encode());
+    stream.write_all(message.as_bytes()).await?;
 
     let mut reader = BufReader::new(stream);
     let mut header = String::new();
@@ -164,6 +170,7 @@ mod tests {
         let _bridge = server::spawn(
             listener,
             server::tests::Fixed { image: Some(png.clone()), text: None },
+            None,
         );
 
         let mut stream = UnixStream::connect(&socket).await.unwrap();
