@@ -37,9 +37,23 @@ pub async fn run(args: &[String]) -> Result<i32> {
         return Ok(1);
     };
 
-    let mut stream = UnixStream::connect(&socket)
+    let stream = UnixStream::connect(&socket)
         .await
         .with_context(|| format!("cannot reach the clipboard bridge at {}", socket.to_string_lossy()))?;
+    match exchange(stream, request).await? {
+        Some(body) => {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&body)?;
+            out.flush()?;
+            Ok(0)
+        }
+        None => Ok(1),
+    }
+}
+
+/// One request over a connected bridge: the bytes, or None when the clipboard holds nothing
+/// of that kind. Also how a bridge on a remote host asks the clipboard it is forwarded to.
+pub async fn exchange(mut stream: UnixStream, request: Request) -> Result<Option<Vec<u8>>> {
     stream.write_all(request.encode().as_bytes()).await?;
 
     let mut reader = BufReader::new(stream);
@@ -50,12 +64,9 @@ pub async fn run(args: &[String]) -> Result<i32> {
         Some(Header::Ok(len)) => {
             let mut body = vec![0u8; len];
             reader.read_exact(&mut body).await.context("clipboard bridge sent a short reply")?;
-            let mut out = std::io::stdout().lock();
-            out.write_all(&body)?;
-            out.flush()?;
-            Ok(0)
+            Ok(Some(body))
         }
-        Some(Header::None) => Ok(1),
+        Some(Header::None) => Ok(None),
         Some(Header::Error(message)) => bail!("clipboard bridge: {message}"),
         None => bail!("clipboard bridge sent an unreadable reply: {}", header.trim()),
     }

@@ -26,6 +26,8 @@ changes you review with `git diff`.
 | `state.json` | `sandseal config use` | Which profile is active machine-wide. Machine-local. |
 | `tmp/<random>/` | `sandseal start` | Per-instance scratch: the generated compose override, rendered memory config, prestart scripts, the clipboard bridge socket (`clipboard.sock`, owner-only), and placeholder directories used to mask excluded paths. One directory per sandbox run. |
 | `instances/<instance>.json` | `sandseal start` | One record per running sandbox — which containers, tmp dir and session belong to it. The CLI holds an exclusive `flock` on it while the sandbox runs, so a record whose lock is free identifies a sandbox whose CLI is gone. Deleted on a clean exit, collected by `sandseal gc` otherwise. |
+| `clipboard-share.sock` | `sandseal clipboard-share` | This machine's clipboard, served (owner-only) for as long as the command runs, so SSH can forward it to a remote. Removed when it stops. |
+| `clipboard-remote.sock` | `ssh` (`RemoteForward`) | The clipboard of the machine you connect from, forwarded by SSH. Only exists if you set up the forward; a sandbox started in an SSH session reads it ahead of this machine's clipboard. Sandseal never creates it. |
 | `keys/identity.key`, `keys/identity.pub` | `sandseal pair` / `connect` | Keypair identifying this machine to the dashboard for end-to-end encrypted remote sessions. Created on first use of a remote feature, not at install time. |
 
 Only `settings.json` is created up front. The rest appear when you first use the feature that
@@ -44,6 +46,10 @@ On macOS that bridge is the one network listener the CLI opens: a TCP port on `1
 (random, one per sandbox, closed when the sandbox stops). The docker runtime forwards it to
 the container as `host.docker.internal`; other containers can dial it too, so every request
 must carry a per-sandbox random token, and nothing off the machine can reach loopback.
+
+Started in an SSH session, the bridge asks the clipboard forwarded to
+`~/.sandseal/clipboard-remote.sock` first (see `sandseal clipboard-share`), and runs the local
+tools above only when nothing is forwarded.
 
 ### `~/.config/sandseal/auth.json`
 

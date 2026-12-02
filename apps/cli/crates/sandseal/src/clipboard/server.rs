@@ -44,17 +44,28 @@ impl Bridge {
 /// Never fatal: a sandbox without image paste is still a sandbox, so the platform having no
 /// clipboard tool the CLI knows, or the listener failing to bind, degrades to "no bridge".
 pub fn start(tmp_dir: &Path) -> Option<Bridge> {
-    let Some(host) = HostClipboard::detect() else {
+    let host = HostClipboard::detect();
+    if let Some(host) = &host {
+        debug!("clipboard bridge reads the {:?} clipboard", host.platform());
+    }
+    // In an SSH session the clipboard the user pastes from is on the other end of it.
+    if let Some(socket) = super::upstream::forwarded_socket() {
+        debug!("SSH session: the clipboard forwarded to {} goes first", socket.display());
+        return listen(tmp_dir, super::upstream::Upstream::new(socket, host));
+    }
+    let Some(host) = host else {
         debug!("clipboard bridge unavailable: no clipboard reader for this platform");
         return None;
     };
-    debug!("clipboard bridge reads the {:?} clipboard", host.platform());
+    listen(tmp_dir, host)
+}
 
+fn listen<S: Source>(tmp_dir: &Path, source: S) -> Option<Bridge> {
     let started = if cfg!(target_os = "macos") {
-        start_tcp(host)
+        start_tcp(source)
     } else {
         let socket = super::host_socket(tmp_dir);
-        bind(&socket).map(|listener| Bridge { endpoint: Endpoint::Socket(socket), task: spawn(listener, host) })
+        bind(&socket).map(|listener| Bridge { endpoint: Endpoint::Socket(socket), task: spawn(listener, source) })
     };
     match started {
         Ok(bridge) => Some(bridge),
@@ -65,7 +76,7 @@ pub fn start(tmp_dir: &Path) -> Option<Bridge> {
     }
 }
 
-fn start_tcp(host: HostClipboard) -> Result<Bridge> {
+fn start_tcp<S: Source>(source: S) -> Result<Bridge> {
     // Loopback only: the docker runtimes on macOS forward host.docker.internal to it, and
     // nothing off the machine can reach it.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").context("cannot listen on loopback")?;
@@ -73,7 +84,7 @@ fn start_tcp(host: HostClipboard) -> Result<Bridge> {
     let listener = TcpListener::from_std(listener)?;
     let port = listener.local_addr()?.port();
     let token = new_token();
-    let task = spawn_tcp(listener, host, token.clone());
+    let task = spawn_tcp(listener, source, token.clone());
     Ok(Bridge { endpoint: Endpoint::Tcp { port, token }, task })
 }
 

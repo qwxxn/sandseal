@@ -20,6 +20,8 @@
 pub mod client;
 pub mod host;
 pub mod server;
+pub mod share;
+pub mod upstream;
 
 use std::path::{Path, PathBuf};
 

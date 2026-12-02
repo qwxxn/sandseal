@@ -49,6 +49,8 @@ pub enum Command {
     /// Clipboard bridge client used inside the sandbox (what the `xclip` stand-in runs)
     #[command(hide = true, disable_help_flag = true)]
     Clipboard(ClipboardArgs),
+    /// Share this machine's clipboard with sandboxes on a remote host you reach over SSH
+    ClipboardShare,
     /// Update Sandseal to the latest release
     Update(UpdateArgs),
 }

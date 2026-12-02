@@ -53,6 +53,7 @@ async fn main() -> Result<()> {
             let code = clipboard::client::run(&args.args).await?;
             std::process::exit(code);
         }
+        Command::ClipboardShare => clipboard::share::run().await?,
         Command::Update(args) => update::run(args).await?,
         Command::Connect(args) => {
             let project_dir = std::fs::canonicalize(&args.path)

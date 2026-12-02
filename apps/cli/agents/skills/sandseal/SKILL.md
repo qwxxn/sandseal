@@ -299,6 +299,8 @@ bridge answers whenever the sandbox asks, not only when the user pastes, so an a
 read a password sitting on the clipboard. If image paste does nothing with the bridge on,
 check `xclip -selection clipboard -t TARGETS -o` inside the sandbox: it lists what the host
 clipboard currently offers, and exits 1 with a message when the bridge is not reachable.
+Over SSH the host clipboard is the remote's, not the one in front of the user: they need
+`sandseal clipboard-share` running on their own machine plus the `RemoteForward` it prints.
 
 ## Which command applies the change
 
