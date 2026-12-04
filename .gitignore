@@ -38,3 +38,4 @@ internal-docs/
 
 # fallow analysis cache
 .fallow/
+.resources/
