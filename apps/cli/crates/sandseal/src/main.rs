@@ -6,6 +6,7 @@ mod crypto;
 mod docker;
 mod logging;
 mod memory;
+mod menu;
 mod path;
 mod remote;
 mod sandbox;
@@ -20,7 +21,16 @@ use sandbox::instance;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    // A bare `sandseal` at a terminal opens the menu, which builds a command line and hands it to
+    // the same parser; anywhere else it prints the usual help.
+    let cli = if std::env::args_os().len() == 1 && menu::is_interactive() {
+        match menu::run().await? {
+            Some(argv) => Cli::parse_from(argv),
+            None => return Ok(()),
+        }
+    } else {
+        Cli::parse()
+    };
     logging::init(cli.debug);
 
     match cli.command {

@@ -70,11 +70,16 @@ impl Client {
         Ok(res.json::<ListResponse>().await.context("invalid template list")?.templates)
     }
 
-    pub async fn resolve(&self, name: &str) -> Result<Template> {
-        let req = self
+    /// Every template the name can mean; never empty. A bare name may match both your own
+    /// template and a curated one — `scope` narrows it to one.
+    pub async fn resolve(&self, name: &str, scope: Option<&str>) -> Result<Vec<Template>> {
+        let mut req = self
             .http
             .get(format!("{}/api/templates/resolve", self.base))
             .query(&[("name", name)]);
+        if let Some(scope) = scope {
+            req = req.query(&[("scope", scope)]);
+        }
         let res = self.authed(req).send().await.context("failed to reach the Sandseal API")?;
         if res.status() == StatusCode::NOT_FOUND {
             let hint = if self.is_logged_in() || name.contains('/') {
@@ -85,7 +90,7 @@ impl Client {
             bail!("template \"{name}\" not found{hint}");
         }
         let res = check(res).await?;
-        res.json().await.context("invalid template")
+        Ok(res.json::<ListResponse>().await.context("invalid template")?.templates)
     }
 
     /// Bumps the download counter. Best-effort: a failed count never fails an apply.

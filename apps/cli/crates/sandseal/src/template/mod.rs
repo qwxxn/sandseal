@@ -1,11 +1,13 @@
-mod api;
+pub mod api;
 mod apply;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-use crate::cli::{self, TemplateApplyArgs, TemplateArgs, TemplateCommand, TemplatePublishArgs};
+use crate::cli::{
+    self, TemplateApplyArgs, TemplateArgs, TemplateCommand, TemplatePublishArgs, TemplateTarget,
+};
 use crate::config::state::{self, Scope};
 use crate::config::{instructions, load, profile};
 use api::Client;
@@ -18,10 +20,15 @@ pub async fn run(args: TemplateArgs) -> Result<()> {
 
     match args.command {
         TemplateCommand::List { query } => list(&base, query.as_deref()).await,
-        TemplateCommand::Show { name } => show(&base, &name).await,
+        TemplateCommand::Show(target) => show(&base, &target).await,
         TemplateCommand::Apply(a) => apply(&base, &project_dir, a).await,
         TemplateCommand::Publish(a) => publish(&base, &project_dir, a).await,
     }
+}
+
+/// What the interactive menu offers for `template apply` and `show`.
+pub async fn list_for_menu(base: &str) -> Result<Vec<api::Template>> {
+    Client::optional_auth(base)?.list(None).await
 }
 
 async fn list(base: &str, query: Option<&str>) -> Result<()> {
@@ -45,8 +52,42 @@ async fn list(base: &str, query: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-async fn show(base: &str, name: &str) -> Result<()> {
-    let t = Client::optional_auth(base)?.resolve(name).await?;
+/// The one template the user means. Several matches — your own and a curated one of the same
+/// name — are a choice at a terminal and an error in a script, which has to say `--scope`.
+async fn pick(client: &Client, target: &TemplateTarget) -> Result<api::Template> {
+    let mut found = client.resolve(&target.name, target.scope.as_deref()).await?;
+    if found.len() == 1 {
+        return Ok(found.remove(0));
+    }
+
+    let labels: Vec<String> = found
+        .iter()
+        .map(|t| format!("{:8}  {}", t.scope, t.description.as_deref().unwrap_or("")))
+        .collect();
+
+    if !crate::menu::is_interactive() {
+        bail!(
+            "\"{}\" matches several templates — pass --scope to choose:\n{}",
+            target.name,
+            found
+                .iter()
+                .map(|t| format!("  --scope {}  {}", t.scope, t.description.as_deref().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+
+    let index = dialoguer::Select::new()
+        .with_prompt(format!("\"{}\" matches several templates", target.name))
+        .items(&labels)
+        .default(0)
+        .interact_opt()?
+        .context("no template chosen")?;
+    Ok(found.remove(index))
+}
+
+async fn show(base: &str, target: &TemplateTarget) -> Result<()> {
+    let t = pick(&Client::optional_auth(base)?, target).await?;
 
     println!("  {} ({}, {} applies)", t.name, t.scope, t.downloads);
     if let Some(d) = &t.description {
@@ -65,7 +106,7 @@ async fn show(base: &str, name: &str) -> Result<()> {
 
 async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Result<()> {
     let client = Client::optional_auth(base)?;
-    let t = client.resolve(&args.name).await?;
+    let t = pick(&client, &args.target).await?;
     println!("  Template: {} ({})", t.name, t.scope);
 
     if args.as_profile {

@@ -26,6 +26,9 @@ The path argument is optional — without it Sandseal uses the current directory
 `sandseal start` and `sandseal start .` do the same thing. Pass a path to start a sandbox
 for another project: `sandseal start ~/code/other-project`.
 
+Run `sandseal` on its own for a menu of every command: pick one with the arrow keys and Enter,
+fill in what it asks for, and it prints the full command line before running it.
+
 The installer downloads the binary for your platform, verifies its SHA256, puts it on
 your `PATH` and checks that Docker is usable — offering to install it if it is missing.
 On macOS that means [Colima](https://github.com/abiosoft/colima) from Homebrew, started at

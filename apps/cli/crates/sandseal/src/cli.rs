@@ -79,20 +79,28 @@ pub enum TemplateCommand {
         query: Option<String>,
     },
     /// Print a template's settings and instructions
-    Show {
-        /// `<name>`, or `<org>/<name>` for an organization's template
-        name: String,
-    },
+    Show(TemplateTarget),
     /// Fill in the project's .sandseal/ from a template, keeping everything already set
     Apply(TemplateApplyArgs),
     /// Publish the project's .sandseal/settings.json and instructions.md as a template
     Publish(TemplatePublishArgs),
 }
 
+/// Which template a command means.
 #[derive(Parser)]
-pub struct TemplateApplyArgs {
+pub struct TemplateTarget {
     /// `<name>`, or `<org>/<name>` for an organization's template
     pub name: String,
+
+    /// When your own template and a curated one share the name: which one
+    #[arg(long, value_parser = ["private", "curated"])]
+    pub scope: Option<String>,
+}
+
+#[derive(Parser)]
+pub struct TemplateApplyArgs {
+    #[command(flatten)]
+    pub target: TemplateTarget,
 
     /// Save it as a profile in ~/.sandseal/profiles/ instead; a profile overrides the project
     #[arg(long)]
