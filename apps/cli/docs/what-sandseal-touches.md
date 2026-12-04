@@ -27,6 +27,7 @@ changes you review with `git diff`.
 | `state.json` | `sandseal config use` | Which profile is active machine-wide. Machine-local. |
 | `tmp/<random>/` | `sandseal start` | Per-instance scratch: the generated compose override, rendered memory config, the agent instructions joined from every layer (`instructions.md`), prestart scripts, the clipboard bridge socket (`clipboard.sock`, owner-only), and placeholder directories used to mask excluded paths. One directory per sandbox run. |
 | `instances/<instance>.json` | `sandseal start` | One record per running sandbox — which containers, tmp dir and session belong to it. The CLI holds an exclusive `flock` on it while the sandbox runs, so a record whose lock is free identifies a sandbox whose CLI is gone. Deleted on a clean exit, collected by `sandseal gc` otherwise. |
+| `org-cache.json` | `sandseal start`, `build`, `config effective`, `org status` | The last organization configuration the server returned for each set of git remotes (including "none"), so a sandbox started offline gets what it had last time. Removed by `sandseal logout`. |
 | `clipboard-share.json` | `sandseal clipboard-share` | Port and token that SSH remotes reach this machine's clipboard with. Owner-only. Created on first use. |
 | `clipboard-share.sock` | `sandseal clipboard-share` | This machine's clipboard, served (owner-only, token required) for as long as the command or its background service runs. Removed when it stops. |
 | `clipboard-share.log` | LaunchAgent (macOS) | Output of the background service `clipboard-share setup` installs. |
@@ -39,7 +40,12 @@ single file in it.
 
 ### Programs the CLI runs on the host
 
-Apart from `docker`, the CLI runs one more thing on your behalf: whatever reads the clipboard
+Apart from `docker`, the CLI runs `git config --get-regexp '^remote\..*\.url$'` in the project,
+read-only, to learn which organization's settings apply. The remotes are reduced to `host/path`
+before they are sent to the server — no scheme, user, port or token — and only when you are
+logged in.
+
+It runs one more thing on your behalf: whatever reads the clipboard
 on your platform, when the sandbox asks for it (see the clipboard bridge under *Mounts inside
 the container*). That is `powershell.exe` on WSL, `xclip` or `wl-paste` on Linux, and
 `osascript` / `pbpaste` on macOS — the same tools Claude Code uses natively for an image

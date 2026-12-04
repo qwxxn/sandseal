@@ -17,13 +17,16 @@ pub struct MemorySession {
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `org_report` rides along for the organization's audit log: the project's remotes and the
+/// organization configuration this CLI applied (`crate::org::config::Resolution::report`).
 pub async fn open(
     api_url: Option<&str>,
     project_dir: &Path,
     instance_name: &str,
     project_override: Option<&str>,
+    org_report: &serde_json::Value,
 ) -> Option<MemorySession> {
-    match resolve(api_url, project_dir, instance_name, project_override).await {
+    match resolve(api_url, project_dir, instance_name, project_override, org_report).await {
         Ok(session) => Some(session),
         Err(reason) => {
             // Info, not debug. Losing memory never stops the sandbox, but a silent
@@ -40,6 +43,7 @@ async fn resolve(
     project_dir: &Path,
     instance_name: &str,
     project_override: Option<&str>,
+    org_report: &serde_json::Value,
 ) -> Result<MemorySession, String> {
     let token = match crate::auth::token::load_token() {
         Ok(Some(token)) if !token.is_expired() => token,
@@ -49,7 +53,7 @@ async fn resolve(
     };
 
     let base = crate::cli::resolve_api_url(api_url).trim_end_matches('/');
-    request(&token.access_token, base, project_dir, instance_name, project_override).await
+    request(&token.access_token, base, project_dir, instance_name, project_override, org_report).await
 }
 
 /// Every error here becomes the user-facing half of the line above, which is the
@@ -60,8 +64,18 @@ async fn request(
     project_dir: &Path,
     instance_name: &str,
     project_override: Option<&str>,
+    org_report: &serde_json::Value,
 ) -> Result<MemorySession, String> {
     let project_name = project_name(project_dir, project_override)?;
+
+    let mut payload = json!({
+        "projectName": project_name,
+        "projectDir": project_dir.to_string_lossy(),
+        "instanceName": instance_name,
+    });
+    if let (Some(fields), Some(extra)) = (payload.as_object_mut(), org_report.as_object()) {
+        fields.extend(extra.clone());
+    }
 
     let client = reqwest::Client::builder()
         .timeout(TIMEOUT)
@@ -71,11 +85,7 @@ async fn request(
     let response = client
         .post(format!("{base}/api/sessions"))
         .bearer_auth(access_token)
-        .json(&json!({
-            "projectName": project_name,
-            "projectDir": project_dir.to_string_lossy(),
-            "instanceName": instance_name,
-        }))
+        .json(&payload)
         .send()
         .await;
 
@@ -177,7 +187,7 @@ mod tests {
     }
 
     async fn call(base: &str) -> Result<MemorySession, String> {
-        request("token", base, Path::new("/tmp/demo-project"), "agent-1", None).await
+        request("token", base, Path::new("/tmp/demo-project"), "agent-1", None, &json!({})).await
     }
 
     #[test]

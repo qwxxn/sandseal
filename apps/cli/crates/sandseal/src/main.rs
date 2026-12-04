@@ -7,6 +7,7 @@ mod docker;
 mod logging;
 mod memory;
 mod menu;
+mod org;
 mod path;
 mod remote;
 mod sandbox;
@@ -44,12 +45,13 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Command::Build(args) => instance::build(args)?,
+        Command::Build(args) => instance::build(args).await?,
         Command::Destroy(args) => instance::destroy(args)?,
         Command::Status => instance::status()?,
         Command::Gc(args) => instance::collect_garbage(args).await?,
-        Command::Config(args) => config::commands::run(args)?,
+        Command::Config(args) => config::commands::run(args).await?,
         Command::Template(args) => template::run(args).await?,
+        Command::Org(args) => org::run(args).await?,
         Command::Login(args) => {
             auth::device_flow::login(args.api_url.as_deref()).await?;
             crypto::keys::ensure_identity()?;
@@ -57,6 +59,9 @@ async fn main() -> Result<()> {
         }
         Command::Logout => {
             auth::token::clear_token()?;
+            if let Some(home) = dirs::home_dir() {
+                org::cache::clear(&home)?;
+            }
             println!("Logged out.");
         }
         Command::Whoami => whoami()?,

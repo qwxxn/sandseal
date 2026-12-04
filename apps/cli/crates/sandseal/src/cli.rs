@@ -34,6 +34,8 @@ pub enum Command {
     Config(ConfigArgs),
     /// Browse, apply and publish settings templates
     Template(TemplateArgs),
+    /// The organization whose settings apply to a project
+    Org(OrgArgs),
     /// Log in to Sandseal via browser
     Login(LoginArgs),
     /// Log out and remove stored credentials
@@ -55,6 +57,29 @@ pub enum Command {
     ClipboardShare(ClipboardShareArgs),
     /// Update Sandseal to the latest release
     Update(UpdateArgs),
+}
+
+#[derive(Parser)]
+pub struct OrgArgs {
+    #[command(subcommand)]
+    pub command: OrgCommand,
+}
+
+#[derive(Subcommand)]
+pub enum OrgCommand {
+    /// Show which organization's settings apply to a project, and what they set
+    Status(OrgStatusArgs),
+}
+
+#[derive(Parser)]
+pub struct OrgStatusArgs {
+    /// Project directory (defaults to current directory)
+    #[arg(default_value = ".")]
+    pub path: PathBuf,
+
+    /// API server URL
+    #[arg(long, env = "SANDSEAL_API_URL")]
+    pub api_url: Option<String>,
 }
 
 #[derive(Parser)]
@@ -252,6 +277,10 @@ pub struct BuildArgs {
     /// Ignore the active configuration profile for this build
     #[arg(long, conflicts_with = "profile")]
     pub no_profile: bool,
+
+    /// API server URL, asked for the organization settings that apply to the project
+    #[arg(long, env = "SANDSEAL_API_URL")]
+    pub api_url: Option<String>,
 }
 
 #[derive(Parser)]
@@ -262,6 +291,10 @@ pub struct ConfigArgs {
     /// Project directory the active profile applies to
     #[arg(long, global = true, default_value = ".")]
     pub path: PathBuf,
+
+    /// API server URL, asked for the organization settings that apply to the project
+    #[arg(long, global = true, env = "SANDSEAL_API_URL")]
+    pub api_url: Option<String>,
 }
 
 #[derive(Subcommand)]

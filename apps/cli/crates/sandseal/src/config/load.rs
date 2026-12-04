@@ -47,32 +47,48 @@ impl fmt::Display for ProfileSource {
     }
 }
 
-/// A settings file that took part in the merge.
+/// A settings layer that took part in the merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayerSource {
+    /// The organization's defaults, under everything else.
+    OrgDefaults(String),
     Global(PathBuf),
     /// A `.sandseal/settings.json` in a directory above the project.
     Inherited(PathBuf),
     Project(PathBuf),
+    /// The organization's enforced layer, over everything else including the profile.
+    OrgEnforced(String),
 }
 
 impl LayerSource {
-    pub fn path(&self) -> &Path {
+    /// The settings file, for the layers that are one.
+    pub fn path(&self) -> Option<&Path> {
         match self {
-            LayerSource::Global(p) | LayerSource::Inherited(p) | LayerSource::Project(p) => p,
+            LayerSource::Global(p) | LayerSource::Inherited(p) | LayerSource::Project(p) => Some(p),
+            LayerSource::OrgDefaults(_) | LayerSource::OrgEnforced(_) => None,
         }
     }
 }
 
 impl fmt::Display for LayerSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self {
-            LayerSource::Global(_) => "global",
-            LayerSource::Inherited(_) => "inherited",
-            LayerSource::Project(_) => "project",
-        };
-        write!(f, "{} ({kind})", self.path().display())
+        match self {
+            LayerSource::OrgDefaults(slug) => write!(f, "organization {slug} (defaults)"),
+            LayerSource::OrgEnforced(slug) => write!(f, "organization {slug} (enforced)"),
+            LayerSource::Global(p) => write!(f, "{} (global)", p.display()),
+            LayerSource::Inherited(p) => write!(f, "{} (inherited)", p.display()),
+            LayerSource::Project(p) => write!(f, "{} (project)", p.display()),
+        }
     }
+}
+
+/// The two settings layers of the organization the project's git remotes put it under
+/// (`crate::org`). Already validated.
+#[derive(Debug, Clone, Default)]
+pub struct OrgLayers {
+    pub slug: String,
+    pub defaults: Option<Value>,
+    pub enforced: Option<Value>,
 }
 
 pub struct Resolved {
@@ -117,23 +133,36 @@ const ROOT_KEY: &str = "root";
 
 /// Load the effective settings.
 ///
-/// Layers, lowest precedence first: global `settings.json` carries machine-wide defaults,
-/// every `.sandseal/settings.json` in the directories above the project adds what a group of
-/// repositories shares (farthest first), the project adds its own specifics, and the profile
-/// lands on top — it is the lock, so a project cannot re-open what a profile closed. A layer
-/// removes inherited values with `$replace` (see `merge::merge_layer`).
-pub fn resolve(project_dir: &Path, choice: &ProfileChoice) -> Result<Resolved> {
+/// Layers, lowest precedence first: an organization's defaults are the floor, global
+/// `settings.json` carries machine-wide defaults, every `.sandseal/settings.json` in the
+/// directories above the project adds what a group of repositories shares (farthest first),
+/// the project adds its own specifics, and the profile lands on top — it is the lock, so a
+/// project cannot re-open what a profile closed. Over all of it, an organization's enforced
+/// layer: its values win and its lists add to the rest. A layer removes inherited values with
+/// `$replace` (see `merge::merge_layer`); the organization's layers cannot carry one.
+pub fn resolve(project_dir: &Path, choice: &ProfileChoice, org: Option<&OrgLayers>) -> Result<Resolved> {
     let home = dirs::home_dir().context("cannot determine home directory")?;
-    resolve_in(project_dir, &home, choice)
+    resolve_in(project_dir, &home, choice, org)
 }
 
-fn resolve_in(project_dir: &Path, home: &Path, choice: &ProfileChoice) -> Result<Resolved> {
+fn resolve_in(
+    project_dir: &Path,
+    home: &Path,
+    choice: &ProfileChoice,
+    org: Option<&OrgLayers>,
+) -> Result<Resolved> {
     let selected = resolve_profile(project_dir, choice)?;
 
     let mut sources = Vec::new();
     let mut layers = Vec::new();
-    // Only the machine-wide layers: global and the profile.
+    // Only the machine-wide layers: global and the profile. An organization's layers apply to
+    // its repositories only, so like a parent directory's they stay out of the shared base.
     let mut shared_layers = Vec::new();
+
+    if let Some(OrgLayers { slug, defaults: Some(layer), .. }) = org {
+        layers.push(layer.clone());
+        sources.push(LayerSource::OrgDefaults(slug.clone()));
+    }
 
     let global = home.join(".sandseal/settings.json");
     if global.exists() {
@@ -159,6 +188,12 @@ fn resolve_in(project_dir: &Path, home: &Path, choice: &ProfileChoice) -> Result
         shared_layers.push(layer.clone());
         layers.push(layer);
         debug!("settings layer: profile '{name}' (from {source})");
+    }
+
+    if let Some(OrgLayers { slug, enforced: Some(layer), .. }) = org {
+        layers.push(layer.clone());
+        sources.push(LayerSource::OrgEnforced(slug.clone()));
+        debug!("settings layer: organization {slug} (enforced)");
     }
 
     let mut value = merge_layers(&layers);
@@ -206,7 +241,7 @@ pub fn layer_dirs(project_dir: &Path, home: &Path) -> Result<Vec<PathBuf>> {
     let stop = layers
         .first()
         .filter(|(_, layer)| layer.get(ROOT_KEY) == Some(&Value::Bool(true)))
-        .and_then(|(source, _)| source.path().parent()?.parent().map(Path::to_path_buf));
+        .and_then(|(source, _)| source.path()?.parent()?.parent().map(Path::to_path_buf));
 
     let mut dirs = Vec::new();
     for dir in project_dir.ancestors().take_while(|dir| *dir != home) {
@@ -339,7 +374,7 @@ mod tests {
     fn source_dirs(layers: &[(LayerSource, Value)]) -> Vec<&Path> {
         layers
             .iter()
-            .map(|(source, _)| source.path().parent().unwrap().parent().unwrap())
+            .map(|(source, _)| source.path().unwrap().parent().unwrap().parent().unwrap())
             .collect()
     }
 
@@ -465,7 +500,7 @@ mod tests {
         write_settings(&apps, json!({"root": true, "dependencies": ["postgresql-client"]}));
         std::fs::create_dir_all(&project).unwrap();
 
-        let resolved = resolve_in(&project, home.path(), &ProfileChoice::Disabled).unwrap();
+        let resolved = resolve_in(&project, home.path(), &ProfileChoice::Disabled, None).unwrap();
 
         assert_eq!(
             resolved.settings.dependencies,
@@ -480,6 +515,36 @@ mod tests {
                 LayerSource::Inherited(apps.join(".sandseal/settings.json")),
             ]
         );
+    }
+
+    /// The organization's defaults are the floor and its enforced layer the ceiling — over
+    /// the project and the profile alike — and neither leaks into the shared base image.
+    #[test]
+    fn organization_layers_wrap_everything_else() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("app");
+        write_settings(home.path(), json!({"container": {"memoryLimit": "8g"}}));
+        write_settings(
+            &project,
+            json!({"clipboard": {"enabled": true}, "files": {"exclude": ["dist"]}}),
+        );
+        let org = OrgLayers {
+            slug: "acme".into(),
+            defaults: Some(json!({"container": {"memoryLimit": "4g"}, "gc": {"keepDays": 3}})),
+            enforced: Some(json!({"clipboard": {"enabled": false}, "files": {"exclude": [".env"]}})),
+        };
+
+        let resolved = resolve_in(&project, home.path(), &ProfileChoice::Disabled, Some(&org)).unwrap();
+
+        // The machine overrides a default; a default nobody touched stays.
+        assert_eq!(resolved.value["container"]["memoryLimit"], json!("8g"));
+        assert_eq!(resolved.value["gc"]["keepDays"], json!(3));
+        // Enforced wins over the project and adds to its list.
+        assert_eq!(resolved.value["clipboard"]["enabled"], json!(false));
+        assert_eq!(resolved.value["files"]["exclude"], json!(["dist", ".env"]));
+        assert!(resolved.shared.gc.is_none());
+        assert_eq!(resolved.sources.first(), Some(&LayerSource::OrgDefaults("acme".into())));
+        assert_eq!(resolved.sources.last(), Some(&LayerSource::OrgEnforced("acme".into())));
     }
 
     #[test]

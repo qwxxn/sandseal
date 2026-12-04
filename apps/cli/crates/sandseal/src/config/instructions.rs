@@ -29,12 +29,19 @@ pub fn files(project_dir: &Path, home: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
+/// An organization's instructions (`crate::org`), enforced over the files.
+pub struct OrgInstructions<'a> {
+    pub slug: &'a str,
+    pub text: &'a str,
+}
+
 /// Every layer's instructions in one document, or None when there are none.
 ///
 /// Layers are joined, never overridden: a project's file adds to the global one rather than
 /// replacing it. Each block names the file it came from, so the agent — and anyone reading the
-/// prompt — can tell a machine-wide rule from a project's.
-pub fn render(files: &[PathBuf], home: &Path) -> Result<Option<String>> {
+/// prompt — can tell a machine-wide rule from a project's. An organization's block goes last:
+/// the document tells the agent the later block wins, and the organization's is enforced.
+pub fn render(files: &[PathBuf], home: &Path, org: Option<OrgInstructions>) -> Result<Option<String>> {
     let mut blocks = Vec::new();
     for path in files {
         let text = std::fs::read_to_string(path)
@@ -45,23 +52,33 @@ pub fn render(files: &[PathBuf], home: &Path) -> Result<Option<String>> {
         }
     }
 
+    let org = org.filter(|org| !org.text.trim().is_empty());
+    if let Some(org) = &org {
+        blocks.push(format!("## From organization {} (enforced)\n\n{}", org.slug, org.text.trim()));
+    }
+
     if blocks.is_empty() {
         return Ok(None);
     }
 
+    let enforced = if org.is_some() {
+        " The organization's block comes last and wins over every other one."
+    } else {
+        ""
+    };
     Ok(Some(format!(
         "# Sandseal instructions\n\n\
          The user set these instructions in Sandseal's settings files, most general first. \
          Follow them for the whole session. Where two conflict, the later, more specific one \
-         wins.\n\n{}\n",
+         wins.{enforced}\n\n{}\n",
         blocks.join("\n\n")
     )))
 }
 
 /// Writes the rendered instructions into the instance tmp dir. Returns whether there were any.
-pub fn provision(project_dir: &Path, tmp_dir: &Path) -> Result<bool> {
+pub fn provision(project_dir: &Path, tmp_dir: &Path, org: Option<OrgInstructions>) -> Result<bool> {
     let home = dirs::home_dir().context("cannot determine home directory")?;
-    let Some(document) = render(&files(project_dir, &home)?, &home)? else {
+    let Some(document) = render(&files(project_dir, &home)?, &home, org)? else {
         return Ok(false);
     };
     std::fs::write(host_path(tmp_dir), document).context("failed to write agent instructions")?;
@@ -103,7 +120,7 @@ mod tests {
         let found = files(&project, home.path()).unwrap();
         assert_eq!(found.len(), 3);
 
-        let doc = render(&found, home.path()).unwrap().unwrap();
+        let doc = render(&found, home.path(), None).unwrap().unwrap();
         let global = doc.find("global rule").unwrap();
         let group = doc.find("group rule").unwrap();
         let own = doc.find("project rule").unwrap();
@@ -123,7 +140,7 @@ mod tests {
         write(&mono, FILE_NAME, "at the root");
         std::fs::create_dir_all(&project).unwrap();
 
-        let doc = render(&files(&project, home.path()).unwrap(), home.path()).unwrap().unwrap();
+        let doc = render(&files(&project, home.path()).unwrap(), home.path(), None).unwrap().unwrap();
         assert!(doc.contains("at the root"));
         assert!(!doc.contains("above the root"));
     }
@@ -135,7 +152,7 @@ mod tests {
         write(home.path(), FILE_NAME, "global rule");
         write(&project, "settings.json", r#"{"root": true}"#);
 
-        let doc = render(&files(&project, home.path()).unwrap(), home.path()).unwrap().unwrap();
+        let doc = render(&files(&project, home.path()).unwrap(), home.path(), None).unwrap().unwrap();
         assert!(doc.contains("global rule"));
     }
 
@@ -144,10 +161,34 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let project = home.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        assert!(render(&files(&project, home.path()).unwrap(), home.path()).unwrap().is_none());
+        assert!(render(&files(&project, home.path()).unwrap(), home.path(), None).unwrap().is_none());
 
         write(&project, FILE_NAME, "  \n\n");
-        assert!(render(&files(&project, home.path()).unwrap(), home.path()).unwrap().is_none());
+        assert!(render(&files(&project, home.path()).unwrap(), home.path(), None).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_organization_block_comes_last_and_says_it_wins() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("project");
+        write(&project, FILE_NAME, "project rule");
+        let org = OrgInstructions { slug: "acme", text: "never push\n" };
+
+        let doc = render(&files(&project, home.path()).unwrap(), home.path(), Some(org)).unwrap().unwrap();
+        assert!(doc.find("project rule").unwrap() < doc.find("never push").unwrap(), "{doc}");
+        assert!(doc.contains("## From organization acme (enforced)"), "{doc}");
+        assert!(doc.contains("wins over every other one"), "{doc}");
+    }
+
+    #[test]
+    fn organization_instructions_alone_are_enough() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let org = OrgInstructions { slug: "acme", text: "never push" };
+        assert!(render(&[], home.path(), Some(org)).unwrap().is_some());
+        let blank = OrgInstructions { slug: "acme", text: "  " };
+        assert!(render(&[], home.path(), Some(blank)).unwrap().is_none());
     }
 
     #[test]

@@ -36,13 +36,17 @@ command to run.** Never claim a change is active.
 Layers, deep-merged bottom-up:
 
 ```
+organization defaults              the floor, if the project belongs to an organization
+        ↓                          (invisible to you)
 ~/.sandseal/settings.json          machine-wide default   (mounted here read-only)
         ↓
 <parent>/.sandseal/settings.json   every directory between $HOME and the project,
         ↓                          farthest first          (invisible to you)
 <project>/.sandseal/settings.json  this project           (you can edit this)
         ↓
-~/.sandseal/profiles/<name>.json   active profile, if any (wins; invisible to you)
+~/.sandseal/profiles/<name>.json   active profile, if any (invisible to you)
+        ↓
+organization enforced              wins over everything   (invisible to you)
 ```
 
 Parent directories are how a group of repositories shares config: settings written once in
@@ -60,13 +64,21 @@ re-open what a profile closed (`docker.passthrough`, `network.mode`). If a setti
 appears to have no effect, an active profile is the first thing to suspect — and the right
 response is to tell the user, not to work around it.
 
+**An organization's enforced layer is above even the profile.** A project whose git remote
+matches one of an organization's patterns (the user is a member; an admin set the patterns in
+the dashboard) gets that organization's defaults at the bottom and its enforced settings on
+top — its values win, its lists are added to. You cannot change it from inside the sandbox and
+neither can the project: tell the user, who can see it with `sandseal org status` and ask the
+organization's admins.
+
 ## Instructions for the agent: `instructions.md`
 
 Beside each settings.json can sit an `instructions.md`: `~/.sandseal/`, every parent directory
 the settings lookup visits, and `<project>/.sandseal/`. Sandseal joins all of them, most general
 first, and passes the result into your system prompt at start — that is the "Sandseal
 instructions" block you may see. Layers add up; none replaces another, and `"root": true` stops
-the parent lookup for these files too. You can edit the project's `.sandseal/instructions.md`;
+the parent lookup for these files too. An organization's instructions come last, as the
+"From organization … (enforced)" block, and win over the others. You can edit the project's `.sandseal/instructions.md`;
 like settings, a change applies from the **next** `sandseal start`.
 
 ## Removing an inherited value: `$replace`
@@ -323,6 +335,7 @@ Useful commands to hand the user, all run **on the host**:
 | Command | Purpose |
 |---|---|
 | `sandseal config effective` | the merged result of all layers — the answer to "why is this happening" |
+| `sandseal org status` | which organization's settings apply to this project, and what they set |
 | `sandseal config list` | profiles and which one is active |
 | `sandseal config show [name]` | one profile's contents |
 | `sandseal config set <name>` / `create` / `edit` / `delete` | manage profiles |

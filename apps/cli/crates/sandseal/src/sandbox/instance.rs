@@ -40,12 +40,26 @@ fn sanitize_basename(project_dir: &Path) -> String {
         .replace(|c: char| !c.is_alphanumeric() && c != '-', "-")
 }
 
-/// Load the effective settings (global → parent directories → project → profile) and
-/// announce what was inherited, so neither a parent directory's settings nor a profile from
-/// state ever applies invisibly.
-fn load_settings(project_dir: &Path, choice: &ProfileChoice) -> Result<load::Resolved> {
-    let resolved = load::resolve(project_dir, choice)?;
+/// Load the effective settings (organization defaults → global → parent directories → project
+/// → profile → organization enforced) and announce what was inherited, so neither a parent
+/// directory's settings, a profile from state nor an organization's ever applies invisibly.
+fn load_settings(
+    project_dir: &Path,
+    choice: &ProfileChoice,
+    org: &crate::org::config::Resolution,
+) -> Result<load::Resolved> {
+    if let Some(warning) = &org.warning {
+        tracing::warn!("{warning}");
+    }
+    let layers = org.applied.as_ref().map(|a| a.config.layers());
+    let resolved = load::resolve(project_dir, choice, layers.as_ref())?;
 
+    if let Some(applied) = &org.applied {
+        println!(
+            "  Organization: {} ({} matched {})",
+            applied.config.name, applied.config.remote, applied.config.pattern
+        );
+    }
     for source in &resolved.sources {
         if let load::LayerSource::Inherited(path) = source {
             println!("  Settings: {}", path.display());
@@ -356,8 +370,9 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
     let tmp_path = tmp_dir.keep();
 
     // Load and merge settings
+    let org = crate::org::config::resolve(&project_dir, args.api_url.as_deref()).await?;
     let profile_choice = ProfileChoice::from_flags(args.profile.as_deref(), args.no_profile);
-    let resolved = load_settings(&project_dir, &profile_choice)?;
+    let resolved = load_settings(&project_dir, &profile_choice, &org)?;
     let settings = resolved.settings.clone();
 
     let title_prefix = if settings.terminal_title() {
@@ -438,6 +453,7 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
         &project_dir,
         &instance_name,
         settings.memory.as_ref().and_then(|m| m.project()),
+        &org.report(),
     )
     .await;
     if memory.is_some() {
@@ -456,7 +472,13 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
         None
     };
 
-    let instructions = crate::config::instructions::provision(&project_dir, &tmp_path)?;
+    let org_instructions = org.applied.as_ref().and_then(|a| {
+        a.config.instructions.as_deref().map(|text| crate::config::instructions::OrgInstructions {
+            slug: &a.config.slug,
+            text,
+        })
+    });
+    let instructions = crate::config::instructions::provision(&project_dir, &tmp_path, org_instructions)?;
     if instructions {
         info!("agent instructions loaded from settings layers");
     }
@@ -552,14 +574,16 @@ fn unix_time() -> u64 {
 }
 
 /// Build (or rebuild) the sandbox image for a project without starting a container.
-pub fn build(args: BuildArgs) -> Result<()> {
+pub async fn build(args: BuildArgs) -> Result<()> {
     let project_dir = resolve_project_dir(&args.path)?;
     let project_basename = sanitize_basename(&project_dir);
     let script_dir = find_script_dir()?;
     let home = dirs::home_dir().context("cannot determine home directory")?;
 
+    // The organization's layers can add dependencies, so they shape the image too.
+    let org = crate::org::config::resolve(&project_dir, args.api_url.as_deref()).await?;
     let profile_choice = ProfileChoice::from_flags(args.profile.as_deref(), args.no_profile);
-    let resolved = load_settings(&project_dir, &profile_choice)?;
+    let resolved = load_settings(&project_dir, &profile_choice, &org)?;
 
     let uid = nix::unistd::getuid().as_raw();
     let gid = nix::unistd::getgid().as_raw();
@@ -870,7 +894,7 @@ pub async fn collect_garbage(args: crate::cli::GcArgs) -> Result<()> {
     // this machine's disk, and a collector run from anywhere should honour what it says.
     let keep_days = std::env::current_dir()
         .ok()
-        .and_then(|cwd| load::resolve(&cwd, &ProfileChoice::Active).ok())
+        .and_then(|cwd| load::resolve(&cwd, &ProfileChoice::Active, None).ok())
         .map(|resolved| resolved.settings.gc_keep_days())
         .unwrap_or(crate::docker::prune::DEFAULT_KEEP_DAYS);
 

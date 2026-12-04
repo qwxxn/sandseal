@@ -9,7 +9,7 @@ use crate::config::load::{self, ProfileChoice};
 use crate::config::state::{self, Scope};
 use crate::config::{profile, validate::validate_settings};
 
-pub fn run(args: ConfigArgs) -> Result<()> {
+pub async fn run(args: ConfigArgs) -> Result<()> {
     let project_dir = resolve_project_dir(&args.path)?;
 
     match args.command {
@@ -20,7 +20,7 @@ pub fn run(args: ConfigArgs) -> Result<()> {
         ConfigCommand::Create(a) => create(&project_dir, a),
         ConfigCommand::Delete(a) => delete(a),
         ConfigCommand::Edit(a) => edit(&project_dir, a),
-        ConfigCommand::Effective(a) => effective(&project_dir, a),
+        ConfigCommand::Effective(a) => effective(&project_dir, a, args.api_url.as_deref()).await,
     }
 }
 
@@ -176,9 +176,14 @@ fn edit(project_dir: &Path, args: ConfigNameArgs) -> Result<()> {
     Ok(())
 }
 
-fn effective(project_dir: &Path, args: ConfigEffectiveArgs) -> Result<()> {
+async fn effective(project_dir: &Path, args: ConfigEffectiveArgs, api_url: Option<&str>) -> Result<()> {
     let choice = ProfileChoice::from_flags(args.profile.as_deref(), args.no_profile);
-    let resolved = load::resolve(project_dir, &choice)?;
+    let org = crate::org::config::resolve(project_dir, api_url).await?;
+    if let Some(warning) = &org.warning {
+        println!("  Warning: {warning}");
+    }
+    let layers = org.applied.as_ref().map(|a| a.config.layers());
+    let resolved = load::resolve(project_dir, &choice, layers.as_ref())?;
 
     match &resolved.profile {
         Some((name, source)) => println!("  Profile: {name} (from {source})"),
