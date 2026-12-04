@@ -42,6 +42,8 @@ pub struct ComposeContext<'a> {
     /// Where the clipboard bridge listens, when it is serving. None = no clipboard in the
     /// sandbox.
     pub clipboard: Option<&'a crate::clipboard::Endpoint>,
+    /// Whether the instance tmp dir holds rendered agent instructions (`config::instructions`).
+    pub instructions: bool,
 }
 
 /// Generate docker-compose override YAML for a sandbox instance.
@@ -128,6 +130,16 @@ pub fn generate_compose_override(ctx: &ComposeContext) -> Result<String> {
             "{}:{}:ro",
             crate::memory::provision::host_settings(ctx.tmp_dir).display(),
             crate::memory::provision::SETTINGS_PATH
+        ));
+    }
+
+    // Instructions from every settings layer, rendered into one file the agent reads into its
+    // system prompt. Read-only, like the settings it comes from.
+    if ctx.instructions {
+        volumes.push(format!(
+            "{}:{}:ro",
+            crate::config::instructions::host_path(ctx.tmp_dir).display(),
+            crate::config::instructions::CONTAINER_PATH
         ));
     }
 
@@ -223,7 +235,7 @@ pub fn generate_compose_override(ctx: &ComposeContext) -> Result<String> {
     let command = if ctx.debug {
         vec!["bash".to_string()]
     } else {
-        build_agent_command(ctx.script_dir, ctx.agent_args, ctx.memory.is_some())?
+        build_agent_command(ctx.script_dir, ctx.agent_args, ctx.memory.is_some(), ctx.instructions)?
     };
 
     // Network mode
@@ -261,12 +273,20 @@ pub fn generate_compose_override(ctx: &ComposeContext) -> Result<String> {
     Ok(yaml)
 }
 
-fn build_agent_command(script_dir: &Path, agent_args: &[String], memory: bool) -> Result<Vec<String>> {
+fn build_agent_command(
+    script_dir: &Path,
+    agent_args: &[String],
+    memory: bool,
+    instructions: bool,
+) -> Result<Vec<String>> {
     let command_file = script_dir.join("agents/claude/command.json");
     let content = std::fs::read_to_string(&command_file)?;
     let mut cmd: Vec<String> = serde_json::from_str(&content)?;
     if memory {
         cmd.extend(crate::memory::provision::agent_flags());
+    }
+    if instructions {
+        cmd.extend(crate::config::instructions::agent_flags());
     }
     // User arguments last so they can still override anything we added.
     cmd.extend_from_slice(agent_args);
@@ -388,7 +408,29 @@ mod tests {
             script_dir,
             memory: None,
             clipboard: None,
+            instructions: false,
         }
+    }
+
+    #[test]
+    fn instructions_are_mounted_and_passed_to_the_agent() {
+        let script_dir = script_dir_with_agent();
+        let project = tempfile::tempdir().unwrap();
+        let settings = Settings::default();
+        let mut ctx = context(script_dir.path(), project.path(), &settings);
+
+        let without = generate_compose_override(&ctx).unwrap();
+        assert!(!without.contains(crate::config::instructions::CONTAINER_PATH), "{without}");
+
+        ctx.instructions = true;
+        let yaml = generate_compose_override(&ctx).unwrap();
+        let mount = format!(
+            "{}:{}:ro",
+            crate::config::instructions::host_path(project.path()).display(),
+            crate::config::instructions::CONTAINER_PATH
+        );
+        assert!(yaml.contains(&mount), "{yaml}");
+        assert!(yaml.contains("--append-system-prompt-file"), "{yaml}");
     }
 
     #[test]

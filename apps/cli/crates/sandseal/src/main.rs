@@ -9,6 +9,7 @@ mod memory;
 mod path;
 mod remote;
 mod sandbox;
+mod template;
 mod update;
 
 use anyhow::{Context, Result};
@@ -38,6 +39,7 @@ async fn main() -> Result<()> {
         Command::Status => instance::status()?,
         Command::Gc(args) => instance::collect_garbage(args).await?,
         Command::Config(args) => config::commands::run(args)?,
+        Command::Template(args) => template::run(args).await?,
         Command::Login(args) => {
             auth::device_flow::login(args.api_url.as_deref()).await?;
             crypto::keys::ensure_identity()?;

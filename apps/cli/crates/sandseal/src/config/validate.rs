@@ -14,6 +14,12 @@ pub fn validate_settings(path: &Path) -> Result<Value> {
     let value: Value = serde_json::from_str(&content)
         .with_context(|| format!("invalid JSON in {}", path.display()))?;
 
+    validate_value(&value, path)?;
+    Ok(value)
+}
+
+/// Validate settings that are not on disk yet; `path` is only named in the errors.
+pub fn validate_value(value: &Value, path: &Path) -> Result<()> {
     let schema: Value = serde_json::from_str(SCHEMA)
         .expect("embedded schema is valid JSON");
 
@@ -21,7 +27,7 @@ pub fn validate_settings(path: &Path) -> Result<Value> {
         .expect("embedded schema is valid JSON Schema");
 
     let errors: Vec<String> = validator
-        .iter_errors(&value)
+        .iter_errors(value)
         .map(|e| format!("  - {}: {}", e.instance_path, e))
         .collect();
 
@@ -33,9 +39,9 @@ pub fn validate_settings(path: &Path) -> Result<Value> {
         );
     }
 
-    validate_replace_paths(&schema, &value, path)?;
+    validate_replace_paths(&schema, value, path)?;
 
-    Ok(value)
+    Ok(())
 }
 
 /// Check that every `$replace` entry addresses a key the schema knows about.

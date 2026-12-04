@@ -32,6 +32,8 @@ pub enum Command {
     Gc(GcArgs),
     /// Manage named configuration profiles
     Config(ConfigArgs),
+    /// Browse, apply and publish settings templates
+    Template(TemplateArgs),
     /// Log in to Sandseal via browser
     Login(LoginArgs),
     /// Log out and remove stored credentials
@@ -53,6 +55,74 @@ pub enum Command {
     ClipboardShare(ClipboardShareArgs),
     /// Update Sandseal to the latest release
     Update(UpdateArgs),
+}
+
+#[derive(Parser)]
+pub struct TemplateArgs {
+    #[command(subcommand)]
+    pub command: TemplateCommand,
+
+    /// Project directory (defaults to current directory)
+    #[arg(long, global = true, default_value = ".")]
+    pub path: PathBuf,
+
+    /// API server URL
+    #[arg(long, global = true, env = "SANDSEAL_API_URL")]
+    pub api_url: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum TemplateCommand {
+    /// List the templates you can apply: curated, yours and your organizations'
+    List {
+        /// Only templates whose name or description contains this
+        query: Option<String>,
+    },
+    /// Print a template's settings and instructions
+    Show {
+        /// `<name>`, or `<org>/<name>` for an organization's template
+        name: String,
+    },
+    /// Fill in the project's .sandseal/ from a template, keeping everything already set
+    Apply(TemplateApplyArgs),
+    /// Publish the project's .sandseal/settings.json and instructions.md as a template
+    Publish(TemplatePublishArgs),
+}
+
+#[derive(Parser)]
+pub struct TemplateApplyArgs {
+    /// `<name>`, or `<org>/<name>` for an organization's template
+    pub name: String,
+
+    /// Save it as a profile in ~/.sandseal/profiles/ instead; a profile overrides the project
+    #[arg(long)]
+    pub as_profile: bool,
+
+    /// With --as-profile: make it the project's active profile
+    #[arg(long, requires = "as_profile")]
+    pub activate: bool,
+
+    /// With --as-profile: overwrite a profile of the same name
+    #[arg(long, requires = "as_profile")]
+    pub force: bool,
+}
+
+#[derive(Parser)]
+pub struct TemplatePublishArgs {
+    /// Template name: lowercase letters, digits, '-' and '_'
+    pub name: String,
+
+    /// Publish into this organization instead of privately (owners and admins only)
+    #[arg(long)]
+    pub org: Option<String>,
+
+    /// One line shown in listings
+    #[arg(long)]
+    pub description: Option<String>,
+
+    /// Overwrite your existing template of the same name
+    #[arg(long)]
+    pub replace: bool,
 }
 
 #[derive(Parser)]

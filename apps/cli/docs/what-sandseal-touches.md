@@ -22,9 +22,10 @@ changes you review with `git diff`.
 | Path | Written by | Contents |
 |---|---|---|
 | `settings.json` | you | Machine-wide defaults: dependencies, file exclusions, workspace, network, hooks, environment. Read on every start. Sandseal never writes to it. |
-| `profiles/<name>.json` | `sandseal config` | Named settings presets you can switch between per project. |
+| `instructions.md` | you | Machine-wide instructions for the agent, joined with the project's and passed into its system prompt on every start. Sandseal never writes to it. |
+| `profiles/<name>.json` | `sandseal config`, `sandseal template apply --as-profile` | Named settings presets you can switch between per project. |
 | `state.json` | `sandseal config use` | Which profile is active machine-wide. Machine-local. |
-| `tmp/<random>/` | `sandseal start` | Per-instance scratch: the generated compose override, rendered memory config, prestart scripts, the clipboard bridge socket (`clipboard.sock`, owner-only), and placeholder directories used to mask excluded paths. One directory per sandbox run. |
+| `tmp/<random>/` | `sandseal start` | Per-instance scratch: the generated compose override, rendered memory config, the agent instructions joined from every layer (`instructions.md`), prestart scripts, the clipboard bridge socket (`clipboard.sock`, owner-only), and placeholder directories used to mask excluded paths. One directory per sandbox run. |
 | `instances/<instance>.json` | `sandseal start` | One record per running sandbox — which containers, tmp dir and session belong to it. The CLI holds an exclusive `flock` on it while the sandbox runs, so a record whose lock is free identifies a sandbox whose CLI is gone. Deleted on a clean exit, collected by `sandseal gc` otherwise. |
 | `clipboard-share.json` | `sandseal clipboard-share` | Port and token that SSH remotes reach this machine's clipboard with. Owner-only. Created on first use. |
 | `clipboard-share.sock` | `sandseal clipboard-share` | This machine's clipboard, served (owner-only, token required) for as long as the command or its background service runs. Removed when it stops. |
@@ -73,7 +74,8 @@ which is revoked when the session ends.
 
 | Path | Written by | Contents |
 |---|---|---|
-| `.sandseal/settings.json` | you | Project settings, merged over the machine-wide ones. Arrays concatenate and de-duplicate; `$replace` overrides a path wholesale. |
+| `.sandseal/settings.json` | you, `sandseal template apply` | Project settings, merged over the machine-wide ones. Arrays concatenate and de-duplicate; `$replace` overrides a path wholesale. `template apply` only fills in what is missing and keeps the file's key order. |
+| `.sandseal/instructions.md` | you, `sandseal template apply` | Project instructions for the agent, added after the machine-wide and inherited ones. `template apply` creates it only when it does not exist yet. |
 | `.sandseal/state.json` | `sandseal config use` | Active profile for this project. Machine-local — add it to `.gitignore`. |
 | `.sandseal/.runtime-packages` | the sandbox | Log of packages installed at runtime inside the container, so Sandseal can suggest moving them into `dependencies` after you exit. |
 
@@ -87,7 +89,8 @@ read-write, so anything the agent writes is a normal file change you can inspect
 Worth stating explicitly, because an earlier version did and it was a mistake:
 
 - **`~/.claude.json` and `~/.claude/settings.json` are never written.** Agent configuration is
-  passed on the command line (`--mcp-config`, `--settings`) pointing at read-only mounts. Two
+  passed on the command line (`--mcp-config`, `--settings`, `--append-system-prompt-file`)
+  pointing at read-only mounts. Two
   reasons: people bind-mount those paths into the container to carry a login, and you cannot
   rename over a bind mount — the write fails with `EBUSY`. Worse, where the write *succeeds* it
   lands on the host's real files, so a sandbox would install its hooks into every agent session

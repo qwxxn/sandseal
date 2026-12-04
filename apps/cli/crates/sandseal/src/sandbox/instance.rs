@@ -456,6 +456,11 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
         None
     };
 
+    let instructions = crate::config::instructions::provision(&project_dir, &tmp_path)?;
+    if instructions {
+        info!("agent instructions loaded from settings layers");
+    }
+
     // Generate compose override
     let compose_ctx = compose::ComposeContext {
         project_dir: &project_dir,
@@ -471,6 +476,7 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
         script_dir: &script_dir,
         memory: memory.as_ref(),
         clipboard: clipboard.as_ref().map(|bridge| &bridge.endpoint),
+        instructions,
     };
 
     let override_yaml = compose::generate_compose_override(&compose_ctx)?;

@@ -179,6 +179,46 @@ fn resolve_in(project_dir: &Path, home: &Path, choice: &ProfileChoice) -> Result
     })
 }
 
+/// The layers below the project's own settings.json — global and the directories above the
+/// project — merged. What a value written into the project file would override.
+pub fn layers_below_project(project_dir: &Path, home: &Path) -> Result<Value> {
+    let mut layers = Vec::new();
+
+    let global = home.join(".sandseal/settings.json");
+    if global.exists() {
+        layers.push(validate_settings(&global)?);
+    }
+    for (source, layer) in directory_layers(project_dir, home)? {
+        if matches!(source, LayerSource::Inherited(_)) {
+            layers.push(layer);
+        }
+    }
+
+    Ok(merge_layers(&layers))
+}
+
+/// The directories whose `.sandseal/` applies to the project, farthest first — the walk the
+/// settings layers take, including directories that have no settings.json, so files that sit
+/// beside settings.json (instructions.md) follow the same `$HOME` and `"root": true` limits.
+pub fn layer_dirs(project_dir: &Path, home: &Path) -> Result<Vec<PathBuf>> {
+    let layers = directory_layers(project_dir, home)?;
+    // A root layer ends the walk, so if there is one it is the farthest layer found.
+    let stop = layers
+        .first()
+        .filter(|(_, layer)| layer.get(ROOT_KEY) == Some(&Value::Bool(true)))
+        .and_then(|(source, _)| source.path().parent()?.parent().map(Path::to_path_buf));
+
+    let mut dirs = Vec::new();
+    for dir in project_dir.ancestors().take_while(|dir| *dir != home) {
+        dirs.push(dir.to_path_buf());
+        if stop.as_deref() == Some(dir) {
+            break;
+        }
+    }
+    dirs.reverse();
+    Ok(dirs)
+}
+
 /// The project's `.sandseal/settings.json` and every one above it, lowest precedence first.
 ///
 /// The walk stops below `$HOME` — `~/.sandseal/settings.json` is the global layer and must
@@ -328,6 +368,21 @@ mod tests {
 
     /// `~/.sandseal/settings.json` is the global layer — reading it again as an ancestor
     /// would concatenate every array in it twice.
+    /// What a template written into the project file would override: global and inherited,
+    /// never the project's own file.
+    #[test]
+    fn layers_below_the_project_leave_the_project_out() {
+        let home = tempfile::tempdir().unwrap();
+        let apps = home.path().join("apps");
+        let project = apps.join("web");
+        write_settings(home.path(), json!({"network": {"mode": "host"}}));
+        write_settings(&apps, json!({"dependencies": ["jq"]}));
+        write_settings(&project, json!({"docker": {"passthrough": true}}));
+
+        let below = layers_below_project(&project, home.path()).unwrap();
+        assert_eq!(below, json!({"network": {"mode": "host"}, "dependencies": ["jq"]}));
+    }
+
     #[test]
     fn walk_stops_below_home() {
         let home = tempfile::tempdir().unwrap();

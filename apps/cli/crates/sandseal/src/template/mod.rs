@@ -1,0 +1,162 @@
+mod api;
+mod apply;
+
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+use crate::cli::{self, TemplateApplyArgs, TemplateArgs, TemplateCommand, TemplatePublishArgs};
+use crate::config::state::{self, Scope};
+use crate::config::{instructions, load, profile};
+use api::Client;
+use apply::InstructionsOutcome;
+
+pub async fn run(args: TemplateArgs) -> Result<()> {
+    let base = cli::resolve_api_url(args.api_url.as_deref()).to_string();
+    let project_dir = std::fs::canonicalize(&args.path)
+        .with_context(|| format!("project directory does not exist: {}", args.path.display()))?;
+
+    match args.command {
+        TemplateCommand::List { query } => list(&base, query.as_deref()).await,
+        TemplateCommand::Show { name } => show(&base, &name).await,
+        TemplateCommand::Apply(a) => apply(&base, &project_dir, a).await,
+        TemplateCommand::Publish(a) => publish(&base, &project_dir, a).await,
+    }
+}
+
+async fn list(base: &str, query: Option<&str>) -> Result<()> {
+    let client = Client::optional_auth(base)?;
+    let templates = client.list(query).await?;
+
+    if templates.is_empty() {
+        println!("  No templates found.");
+    } else {
+        let width = templates.iter().map(|t| t.name.len()).max().unwrap_or(0);
+        for t in &templates {
+            let description = t.description.as_deref().unwrap_or("");
+            println!("  {:width$}  {:8}  {description}", t.name, t.scope);
+        }
+    }
+
+    if !client.is_logged_in() {
+        println!();
+        println!("  Curated templates only — `sandseal login` to see yours and your organizations'.");
+    }
+    Ok(())
+}
+
+async fn show(base: &str, name: &str) -> Result<()> {
+    let t = Client::optional_auth(base)?.resolve(name).await?;
+
+    println!("  {} ({}, {} applies)", t.name, t.scope, t.downloads);
+    if let Some(d) = &t.description {
+        println!("  {d}");
+    }
+    println!();
+    println!("settings.json:");
+    println!("{}", serde_json::to_string_pretty(&t.settings)?);
+    if let Some(text) = &t.instructions {
+        println!();
+        println!("instructions.md:");
+        println!("{text}");
+    }
+    Ok(())
+}
+
+async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Result<()> {
+    let client = Client::optional_auth(base)?;
+    let t = client.resolve(&args.name).await?;
+    println!("  Template: {} ({})", t.name, t.scope);
+
+    if args.as_profile {
+        let path = profile::profile_path(&t.slug)?;
+        apply::into_profile(&path, &t.settings, t.description.as_deref(), args.force)?;
+        println!("  Wrote profile {}", path.display());
+        if t.instructions.is_some() {
+            println!("  Its instructions are not part of a profile — apply without --as-profile to write them.");
+        }
+        if args.activate {
+            state::set_active_profile(project_dir, Scope::Project, Some(&t.slug))?;
+            println!("  Active profile: {} (project)", t.slug);
+        } else {
+            println!("  Activate it with `sandseal config set {}`.", t.slug);
+        }
+    } else {
+        let home = dirs::home_dir().context("cannot determine home directory")?;
+        let below = load::layers_below_project(project_dir, &home)?;
+        let applied =
+            apply::into_project(project_dir, &t.settings, t.instructions.as_deref(), &below)?;
+
+        let verb = if applied.created { "Created" } else { "Updated" };
+        println!("  {verb} {}", applied.settings.display());
+        match applied.instructions {
+            Some(InstructionsOutcome::Written(path)) => println!("  Created {}", path.display()),
+            Some(InstructionsOutcome::Kept(path)) => {
+                println!("  Kept {} — the template's instructions were not applied", path.display())
+            }
+            None => {}
+        }
+        println!("  Your project and global settings win wherever they already set a value.");
+    }
+
+    client.report_apply(&t.id).await;
+    Ok(())
+}
+
+async fn publish(base: &str, project_dir: &Path, args: TemplatePublishArgs) -> Result<()> {
+    let dir = project_dir.join(".sandseal");
+    let settings_path = dir.join("settings.json");
+    if !settings_path.is_file() {
+        bail!("{} not found — a template is published from a project's settings", settings_path.display());
+    }
+    // The project file as written, not the merged result: the global layer and profiles carry
+    // machine-specific values and secrets that have no place in something others apply.
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(&settings_path)?)
+        .with_context(|| format!("invalid JSON in {}", settings_path.display()))?;
+    let settings = strip_meta(settings);
+
+    let instructions_path: PathBuf = dir.join(instructions::FILE_NAME);
+    let instructions = if instructions_path.is_file() {
+        Some(std::fs::read_to_string(&instructions_path)?)
+    } else {
+        None
+    };
+
+    let mut body = json!({
+        "slug": args.name,
+        "settings": settings,
+        "instructions": instructions,
+        "replace": args.replace,
+    });
+    if let Some(d) = &args.description {
+        body["description"] = json!(d);
+    }
+    if let Some(org) = &args.org {
+        body["org"] = json!(org);
+    }
+
+    let client = Client::required_auth(base)?;
+    let (t, created) = match client.publish(&body).await {
+        Ok(result) => result,
+        Err(err) if err.to_string().contains("already exists") => {
+            bail!("{err} — pass --replace to overwrite it")
+        }
+        Err(err) => return Err(err),
+    };
+
+    println!("  {} template {}", if created { "Published" } else { "Updated" }, t.name);
+    if instructions.is_some() {
+        println!("  Included {}", instructions_path.display());
+    }
+    println!("  Apply it elsewhere with `sandseal template apply {}`.", t.name);
+    Ok(())
+}
+
+/// `$schema` points editors at the schema; it is re-added on apply, so it is not part of the
+/// template itself.
+fn strip_meta(mut settings: Value) -> Value {
+    if let Some(obj) = settings.as_object_mut() {
+        obj.remove("$schema");
+    }
+    settings
+}

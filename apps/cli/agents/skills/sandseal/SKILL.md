@@ -60,6 +60,15 @@ re-open what a profile closed (`docker.passthrough`, `network.mode`). If a setti
 appears to have no effect, an active profile is the first thing to suspect — and the right
 response is to tell the user, not to work around it.
 
+## Instructions for the agent: `instructions.md`
+
+Beside each settings.json can sit an `instructions.md`: `~/.sandseal/`, every parent directory
+the settings lookup visits, and `<project>/.sandseal/`. Sandseal joins all of them, most general
+first, and passes the result into your system prompt at start — that is the "Sandseal
+instructions" block you may see. Layers add up; none replaces another, and `"root": true` stops
+the parent lookup for these files too. You can edit the project's `.sandseal/instructions.md`;
+like settings, a change applies from the **next** `sandseal start`.
+
 ## Removing an inherited value: `$replace`
 
 Merging can only add or overwrite a key, never remove one — `"environment": {}` leaves
