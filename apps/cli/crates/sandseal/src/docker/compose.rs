@@ -195,6 +195,9 @@ pub fn generate_compose_override(ctx: &ComposeContext) -> Result<String> {
             "SANDSEAL_MEMORY_CROSS_PROJECT".to_string(),
             if cross_project { "1" } else { "0" }.to_string(),
         );
+        if let Some(org) = &memory.org {
+            environment.insert(crate::memory::client::ORG_ENV.to_string(), org.clone());
+        }
     }
 
     match ctx.clipboard {
@@ -577,6 +580,7 @@ mod tests {
             id: "sess_1".to_string(),
             token: "tok_abc".to_string(),
             api_url: "https://sandseal.io".to_string(),
+            org: Some("acme".to_string()),
         };
 
         let mut ctx = context(script_dir.path(), project.path(), &settings);
@@ -584,6 +588,7 @@ mod tests {
         let yaml = generate_compose_override(&ctx).unwrap();
 
         assert!(yaml.contains("SANDSEAL_MEMORY_TOKEN: \"tok_abc\""), "{yaml}");
+        assert!(yaml.contains("SANDSEAL_MEMORY_ORG: \"acme\""), "{yaml}");
         assert!(yaml.contains("SANDSEAL_API_URL: \"https://sandseal.io\""), "{yaml}");
         assert!(yaml.contains("/usr/local/bin/sandseal:ro"), "the bridge binary must be mounted:\n{yaml}");
     }
@@ -596,6 +601,7 @@ mod tests {
             id: "sess_1".to_string(),
             token: "tok".to_string(),
             api_url: "https://sandseal.io".to_string(),
+            org: None,
         };
 
         let default = Settings::default();
@@ -639,6 +645,7 @@ mod tests {
             id: "sess_1".to_string(),
             token: "tok".to_string(),
             api_url: "https://sandseal.io".to_string(),
+            org: None,
         };
         crate::memory::provision::render(project.path()).unwrap();
 

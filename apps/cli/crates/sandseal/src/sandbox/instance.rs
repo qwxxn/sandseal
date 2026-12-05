@@ -459,7 +459,10 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
     )
     .await;
     let memory = match memory {
-        Ok(memory) => memory,
+        Ok(memory) => memory.map(|session| crate::memory::session::MemorySession {
+            org: org.applied.as_ref().map(|a| a.config.slug.clone()),
+            ..session
+        }),
         Err(err) => {
             // Nothing else holds the tmp dir yet: the cleanup guard comes later.
             let _ = std::fs::remove_dir_all(&tmp_path);

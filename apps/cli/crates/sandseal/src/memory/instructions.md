@@ -81,6 +81,16 @@ one per note.
 Never tag the project or the author. The server records both on the note itself, so those tags
 filter nothing and only dilute the ones that do.
 
+## Spaces
+
+Notes live in spaces. `personal` is yours alone and the default. `org:<slug>` is an
+organization's, read by all of its members. Every note you read says which space it is in, and
+`list_notes` shows the spaces you have. Put work a colleague would need — a project's
+architecture, a client fact, a deploy detail — in the organization's space with `add_note`'s
+`space`; keep preferences, private matters and anything about one person in `personal`.
+`move_note` moves a note you wrote between your spaces. Asked to sort your notes, walk them with
+`list_notes` and move the work ones; when a note could be either, leave it personal.
+
 ## Links
 
 `link_notes` is for causal and logical relations only: cause to effect, problem to solution,

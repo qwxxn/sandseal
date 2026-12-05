@@ -99,7 +99,12 @@ fn render(notes: &[Value], threshold: f64) -> String {
             format!("{}%", (score * 100.0).round() as i64)
         };
 
-        lines.push(format!("- [{author} · {date} · {relevance}] {content}"));
+        // Only a shared note says where it is: personal is the default and would be noise.
+        let space = match note.get("space").and_then(Value::as_str) {
+            Some(space) if space != "personal" => format!(" · {space}"),
+            _ => String::new(),
+        };
+        lines.push(format!("- [{author}{space} · {date} · {relevance}] {content}"));
     }
 
     if lines.is_empty() {
@@ -160,6 +165,17 @@ mod tests {
         let out = render(&[linked], 0.55);
         assert!(out.contains("came along via a link"));
         assert!(out.contains("linked"));
+    }
+
+    #[test]
+    fn names_the_space_of_a_shared_note_only() {
+        let mut shared = note("an org decision", 0.9);
+        shared["space"] = json!("org:acme");
+        let mut own = note("a preference", 0.9);
+        own["space"] = json!("personal");
+        let out = render(&[shared, own], 0.55);
+        assert!(out.contains("[qwuin · org:acme · 2026-07-26 · 90%] an org decision"), "{out}");
+        assert!(out.contains("[qwuin · 2026-07-26 · 90%] a preference"), "{out}");
     }
 
     #[test]

@@ -13,6 +13,9 @@ pub struct MemorySession {
     pub token: String,
     /// Resolved here so the container is told exactly the backend the host talked to.
     pub api_url: String,
+    /// Slug of the organization the project belongs to, by its git remote: where the agent is
+    /// told work notes go. The server decides whether the user may write there.
+    pub org: Option<String>,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -133,6 +136,7 @@ async fn request(
         id: id.to_string(),
         token: memory_token.to_string(),
         api_url: base.to_string(),
+        org: None,
     })
 }
 

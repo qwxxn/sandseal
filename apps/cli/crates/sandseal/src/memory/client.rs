@@ -21,6 +21,13 @@ const CREDENTIAL_ENV: &str = "SANDSEAL_MEMORY_TOKEN";
 /// like the credential it is set by the host and not by anything the agent can reach.
 const CROSS_PROJECT_ENV: &str = "SANDSEAL_MEMORY_CROSS_PROJECT";
 
+/// The project's organization, by slug, when it has one. Set by the host like the credential.
+pub const ORG_ENV: &str = "SANDSEAL_MEMORY_ORG";
+
+pub fn project_org() -> Option<String> {
+    std::env::var(ORG_ENV).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// Reads span the whole space unless the host says otherwise. The alternative loses notes
 /// outright: a project opened from a different directory lands in a different slice, and its
 /// notes then exist but can never be recalled. Writes stay pinned to the session's project
@@ -100,13 +107,31 @@ impl MemoryClient {
         self.send(reqwest::Method::POST, "/search", Some(body)).await
     }
 
-    pub async fn add_note(&self, content: &str, tags: Option<Vec<String>>) -> Result<Value> {
-        self.send(
-            reqwest::Method::POST,
-            "/notes",
-            Some(json!({ "content": content, "tags": tags.unwrap_or_default() })),
-        )
-        .await
+    /// `space` is a label the server knows: `personal` or `org:<slug>`. None is personal.
+    pub async fn add_note(&self, content: &str, tags: Option<Vec<String>>, space: Option<&str>) -> Result<Value> {
+        let mut body = json!({ "content": content, "tags": tags.unwrap_or_default() });
+        if let Some(space) = space {
+            body["space"] = json!(space);
+        }
+        self.send(reqwest::Method::POST, "/notes", Some(body)).await
+    }
+
+    /// Notes in full, oldest first, with the spaces the session has. Spans every project.
+    pub async fn list_notes(&self, space: Option<&str>, offset: u64, limit: u64) -> Result<Value> {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query
+            .append_pair("crossProject", "true")
+            .append_pair("offset", &offset.to_string())
+            .append_pair("limit", &limit.to_string());
+        if let Some(space) = space {
+            query.append_pair("space", space);
+        }
+        self.send(reqwest::Method::GET, &format!("/notes?{}", query.finish()), None).await
+    }
+
+    pub async fn move_note(&self, id: &str, space: &str) -> Result<Value> {
+        self.send(reqwest::Method::POST, &format!("/notes/{id}/move"), Some(json!({ "space": space })))
+            .await
     }
 
     pub async fn get_note(&self, id: &str) -> Result<Value> {
