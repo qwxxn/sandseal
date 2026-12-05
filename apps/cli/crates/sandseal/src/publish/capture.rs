@@ -12,15 +12,9 @@ use std::path::{Path, PathBuf};
 use super::agent_files;
 use crate::bundle::{self, Bundle};
 use crate::config::instructions;
+use crate::config::items::{self, Seg};
 use crate::config::load::{self, ProfileChoice};
 use crate::path::resolve::resolve_host_path;
-
-/// Keys that steer the merge or describe a file; never settings to publish.
-const META: [&str; 4] = ["$schema", "description", "root", "$replace"];
-
-/// Objects that only make sense whole: `workspace.readwrite` without its `dir` is invalid, and
-/// `hooks.setup` is one script.
-const ATOMIC: [&[&str]; 2] = [&["workspace"], &["hooks", "setup"]];
 
 const HOST_HOOKS: [&str; 2] = ["setupHost", "cleanupHost"];
 
@@ -38,13 +32,6 @@ pub struct Instruction {
     /// person and often naming them, does not.
     pub preselect: bool,
     pub note: Option<&'static str>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Seg {
-    Key(String),
-    /// An entry of a list.
-    Item,
 }
 
 pub struct Item {
@@ -95,9 +82,7 @@ impl Capture {
         let values: Vec<Value> = self.layers.iter().map(|(_, v)| v.clone()).collect();
         let merged = load::merge_layers(&values);
 
-        let mut leaves = Vec::new();
-        walk(&merged, &mut Vec::new(), &mut leaves);
-        leaves
+        items::leaves(&merged)
             .into_iter()
             .map(|(path, value)| {
                 let (preselect, note) = judge(&path, &value, &self.project_dir);
@@ -109,13 +94,7 @@ impl Capture {
 
     fn source(&self, path: &[Seg], value: &Value) -> String {
         for (label, layer) in self.layers.iter().rev() {
-            let sets = match path.split_last() {
-                Some((Seg::Item, parent)) => {
-                    get(layer, parent).and_then(Value::as_array).is_some_and(|items| items.contains(value))
-                }
-                _ => get(layer, path) == Some(value),
-            };
-            if sets {
+            if items::contains(layer, path, value) {
                 return label.clone();
             }
         }
@@ -126,7 +105,7 @@ impl Capture {
     pub fn bundle(&self, items: &[&Item], instructions: &[&Instruction]) -> Result<Bundle> {
         let mut settings = json!({});
         for item in items {
-            insert(&mut settings, &item.path, item.value.clone());
+            items::insert(&mut settings, &item.path, item.value.clone());
         }
         let scripts = bundle::collect(&mut settings, &self.project_dir)?;
 
@@ -135,72 +114,9 @@ impl Capture {
     }
 }
 
-fn keys(path: &[Seg]) -> Vec<&str> {
-    path.iter()
-        .filter_map(|s| match s {
-            Seg::Key(k) => Some(k.as_str()),
-            Seg::Item => None,
-        })
-        .collect()
-}
-
-fn walk(value: &Value, path: &mut Vec<Seg>, out: &mut Vec<(Vec<Seg>, Value)>) {
-    let atomic = ATOMIC.iter().any(|whole| *whole == keys(path).as_slice());
-    match value {
-        Value::Object(map) if !atomic => {
-            for (key, child) in map {
-                if path.is_empty() && META.contains(&key.as_str()) {
-                    continue;
-                }
-                path.push(Seg::Key(key.clone()));
-                walk(child, path, out);
-                path.pop();
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                let mut entry = path.clone();
-                entry.push(Seg::Item);
-                out.push((entry, item.clone()));
-            }
-        }
-        other => out.push((path.clone(), other.clone())),
-    }
-}
-
-fn get<'a>(value: &'a Value, path: &[Seg]) -> Option<&'a Value> {
-    path.iter().try_fold(value, |current, seg| match seg {
-        Seg::Key(key) => current.get(key),
-        Seg::Item => None,
-    })
-}
-
-fn insert(target: &mut Value, path: &[Seg], value: Value) {
-    match path.split_first() {
-        None => *target = value,
-        Some((Seg::Item, _)) => {
-            if !target.is_array() {
-                *target = json!([]);
-            }
-            target.as_array_mut().expect("just made an array").push(value);
-        }
-        Some((Seg::Key(key), rest)) => {
-            if !target.is_object() {
-                *target = json!({});
-            }
-            let child = target
-                .as_object_mut()
-                .expect("just made an object")
-                .entry(key.clone())
-                .or_insert(Value::Null);
-            insert(child, rest, value);
-        }
-    }
-}
-
 /// Whether an item starts checked, and what to say about it.
 fn judge(path: &[Seg], value: &Value, project_dir: &Path) -> (bool, Option<&'static str>) {
-    match keys(path).as_slice() {
+    match items::keys(path).as_slice() {
         ["environment", ..] => (false, Some("environment variable")),
         ["files", "include", host] if host.starts_with('/') => (false, Some("path on this machine")),
         ["workspace"] => (false, Some("path on this machine")),
@@ -231,49 +147,8 @@ impl Item {
         self.note == Some("script not found")
     }
 
-    /// `dependencies[] jq`, `files.include["/srv/data"] = "~/data"`, `environment.TOKEN = sk_l…`.
     pub fn label(&self) -> String {
-        let mut path = String::new();
-        for seg in &self.path {
-            match seg {
-                Seg::Item => path.push_str("[]"),
-                Seg::Key(key) if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
-                    if !path.is_empty() {
-                        path.push('.');
-                    }
-                    path.push_str(key);
-                }
-                Seg::Key(key) => path.push_str(&format!("[{key:?}]")),
-            }
-        }
-
-        let shown = match &self.value {
-            Value::String(s) if self.is_environment() => mask(s),
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-        let shown = truncate(&shown, 60);
-        if matches!(self.path.last(), Some(Seg::Item)) {
-            format!("{path} {shown}")
-        } else {
-            format!("{path} = {shown}")
-        }
-    }
-}
-
-fn mask(secret: &str) -> String {
-    if secret.chars().count() > 8 {
-        format!("{}…", secret.chars().take(4).collect::<String>())
-    } else {
-        "****".to_string()
-    }
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() > max {
-        format!("{}…", text.chars().take(max - 1).collect::<String>())
-    } else {
-        text.to_string()
+        items::label(&self.path, &self.value)
     }
 }
 

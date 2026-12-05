@@ -143,7 +143,8 @@ pub enum TemplateCommand {
     },
     /// Print a template's settings and instructions
     Show(TemplateTarget),
-    /// Fill in the project's .sandseal/ from a template, keeping everything already set
+    /// Fill in the project's .sandseal/ from a template — pick the parts at a terminal — keeping
+    /// everything already set
     Apply(TemplateApplyArgs),
     /// Publish the project's .sandseal/settings.json, instructions.md and hook scripts as a
     /// template (`sandseal publish` picks from every layer instead)
@@ -181,6 +182,10 @@ pub struct TemplateApplyArgs {
     /// Let the template's host hooks (setupHost, cleanupHost) run without asking
     #[arg(long)]
     pub trust_host_hooks: bool,
+
+    /// Apply every part of the template without asking which (what a script always does)
+    #[arg(long)]
+    pub all: bool,
 }
 
 #[derive(Parser)]

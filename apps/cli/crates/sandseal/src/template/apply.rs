@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 use crate::config::instructions;
+use crate::config::items::{self, Seg};
 use crate::config::validate::validate_value;
 
 const SCHEMA_URL: &str = "https://sandseal.io/schema/settings.schema.json";
@@ -65,6 +66,64 @@ fn without_overrides(template: &Value, below: &Value) -> Value {
     Value::Object(kept)
 }
 
+/// One item of a template that applying would add to the project.
+pub struct Offer {
+    pub path: Vec<Seg>,
+    pub value: Value,
+}
+
+/// What applying the template would change, item by item, and the labels of the items it would
+/// not touch because the project or a layer below it already decides them. Items already in
+/// place are in neither list.
+pub fn offers(template: &Value, project: &Value, below: &Value) -> (Vec<Offer>, Vec<String>) {
+    let mut offered = Vec::new();
+    let mut kept = Vec::new();
+
+    for (path, value) in items::leaves(template) {
+        if items::contains(project, &path, &value) {
+            continue;
+        }
+        let is_entry = matches!(path.last(), Some(Seg::Item));
+        if !is_entry {
+            if items::contains(below, &path, &value) {
+                continue;
+            }
+            let decided_by = if items::get(project, &path).is_some() {
+                Some("project")
+            } else if items::get(below, &path).is_some_and(|v| !v.is_object()) {
+                Some("your global settings")
+            } else {
+                None
+            };
+            if let Some(layer) = decided_by {
+                kept.push(format!("{} (set by {layer})", items::label(&path, &value)));
+                continue;
+            }
+        }
+        offered.push(Offer { path, value });
+    }
+    (offered, kept)
+}
+
+/// The chosen offers back as settings.
+pub fn settings_of(chosen: &[&Offer]) -> Value {
+    let mut settings = serde_json::json!({});
+    for offer in chosen {
+        items::insert(&mut settings, &offer.path, offer.value.clone());
+    }
+    settings
+}
+
+/// The project's settings.json as written, or an empty object.
+pub fn read_project(project_dir: &Path) -> Result<Value> {
+    let path = project_dir.join(".sandseal/settings.json");
+    if !path.is_file() {
+        return Ok(serde_json::json!({}));
+    }
+    let text = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("invalid JSON in {}", path.display()))
+}
+
 /// What `apply` changed, for the summary line.
 pub struct Applied {
     pub settings: PathBuf,
@@ -75,8 +134,10 @@ pub struct Applied {
 
 pub enum InstructionsOutcome {
     Written(PathBuf),
-    /// The project already has instructions; a template never replaces them.
-    Kept(PathBuf),
+    /// Added after the project's own instructions; a template never replaces them.
+    Appended(PathBuf),
+    /// The project's instructions already hold the template's text.
+    AlreadyThere(PathBuf),
 }
 
 /// Writes the template into the project's `.sandseal/`. Validates before touching the disk.
@@ -105,22 +166,31 @@ pub fn into_project(
     std::fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     write_json(&settings_path, &merged)?;
 
-    let instructions = template_instructions.map(|text| {
-        let path = dir.join(instructions::FILE_NAME);
-        if path.exists() {
-            Ok(InstructionsOutcome::Kept(path))
-        } else {
-            std::fs::write(&path, format!("{}\n", text.trim()))
-                .with_context(|| format!("failed to write {}", path.display()))
-                .map(|_| InstructionsOutcome::Written(path))
-        }
-    });
+    let instructions = template_instructions.map(|text| write_instructions(&dir.join(instructions::FILE_NAME), text));
 
     Ok(Applied {
         settings: settings_path,
         created,
         instructions: instructions.transpose()?,
     })
+}
+
+fn write_instructions(path: &Path, text: &str) -> Result<InstructionsOutcome> {
+    let text = text.trim();
+    let existing = match std::fs::read_to_string(path) {
+        Ok(existing) => existing,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::write(path, format!("{text}\n")).with_context(|| format!("failed to write {}", path.display()))?;
+            return Ok(InstructionsOutcome::Written(path.to_path_buf()));
+        }
+        Err(err) => return Err(err).with_context(|| format!("failed to read {}", path.display())),
+    };
+    if existing.contains(text) {
+        return Ok(InstructionsOutcome::AlreadyThere(path.to_path_buf()));
+    }
+    let joined = format!("{}\n\n{text}\n", existing.trim_end());
+    std::fs::write(path, joined).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(InstructionsOutcome::Appended(path.to_path_buf()))
 }
 
 /// Saves the template as a profile. A profile is the ceiling of the merge, so unlike a project
@@ -207,7 +277,30 @@ mod tests {
     }
 
     #[test]
-    fn keeps_existing_instructions_and_key_order() {
+    fn offers_only_what_would_change_the_project() {
+        let template = json!({
+            "dependencies": ["jq", "git"],
+            "network": { "mode": "bridge" },
+            "docker": { "passthrough": false },
+            "container": { "memoryLimit": "4g" }
+        });
+        let project = json!({ "dependencies": ["jq"], "network": { "mode": "host" } });
+        let below = json!({ "docker": { "passthrough": true }, "container": { "memoryLimit": "4g" } });
+
+        let (offered, kept) = offers(&template, &project, &below);
+        let labels: Vec<String> = offered.iter().map(|o| items::label(&o.path, &o.value)).collect();
+        assert_eq!(labels, vec!["dependencies[] git"]);
+        assert_eq!(
+            kept,
+            vec!["network.mode = bridge (set by project)", "docker.passthrough = false (set by your global settings)"]
+        );
+
+        let chosen: Vec<&Offer> = offered.iter().collect();
+        assert_eq!(settings_of(&chosen), json!({ "dependencies": ["git"] }));
+    }
+
+    #[test]
+    fn appends_to_existing_instructions_once() {
         let project = tempfile::tempdir().unwrap();
         let dir = project.path().join(".sandseal");
         std::fs::create_dir_all(&dir).unwrap();
@@ -218,8 +311,11 @@ mod tests {
             into_project(project.path(), &json!({"dependencies": ["git"]}), Some("theirs"), &json!({})).unwrap();
 
         assert!(!applied.created);
-        assert!(matches!(applied.instructions, Some(InstructionsOutcome::Kept(_))));
-        assert_eq!(std::fs::read_to_string(dir.join("instructions.md")).unwrap(), "mine\n");
+        assert!(matches!(applied.instructions, Some(InstructionsOutcome::Appended(_))));
+        assert_eq!(std::fs::read_to_string(dir.join("instructions.md")).unwrap(), "mine\n\ntheirs\n");
+        let again =
+            into_project(project.path(), &json!({}), Some("theirs"), &json!({})).unwrap();
+        assert!(matches!(again.instructions, Some(InstructionsOutcome::AlreadyThere(_))));
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
         // The user's file keeps its key order; the template's values only fill in.
         assert!(text.find("workspace").unwrap() < text.find("dependencies").unwrap(), "{text}");

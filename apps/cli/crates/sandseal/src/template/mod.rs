@@ -1,5 +1,6 @@
 pub mod api;
 mod apply;
+mod pick;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -118,11 +119,27 @@ async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Resul
     let t = pick(&client, &args.target).await?;
     println!("  Template: {} ({})", t.name, t.scope);
 
-    let mut settings = t.settings.clone();
+    // At a terminal the user picks which parts to take; `--all` and scripts take everything.
+    let interactive = crate::menu::is_interactive();
+    let (mut settings, instructions) = if interactive && !args.all {
+        let (project, below, into) = if args.as_profile {
+            (serde_json::json!({}), serde_json::json!({}), None)
+        } else {
+            let home = dirs::home_dir().context("cannot determine home directory")?;
+            let has_own = project_dir.join(".sandseal/instructions.md").is_file();
+            let into = if has_own { "appended to .sandseal/instructions.md" } else { ".sandseal/instructions.md" };
+            (apply::read_project(project_dir)?, load::layers_below_project(project_dir, &home)?, Some(into))
+        };
+        let picked = pick::choose(&t.settings, t.instructions.as_deref(), &project, &below, into)?;
+        (picked.settings, picked.instructions)
+    } else {
+        (t.settings.clone(), t.instructions.clone())
+    };
+
     let origin = format!("Template {}", t.name);
     let trust = args.trust_host_hooks;
     let approval =
-        bundle::approve_host_scripts(&mut settings, &t.scripts, &origin, crate::menu::is_interactive(), |_| trust)?;
+        bundle::approve_host_scripts(&mut settings, &t.scripts, &origin, interactive, |_| trust)?;
     for name in &approval.dropped {
         println!("  Skipped the host hook {name}: not allowed (--trust-host-hooks allows it without asking)");
     }
@@ -157,15 +174,18 @@ async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Resul
             |p| p.strip_prefix(project_dir).unwrap_or(p).display().to_string(),
         )?;
         let applied =
-            apply::into_project(project_dir, &planned.settings, t.instructions.as_deref(), &below)?;
+            apply::into_project(project_dir, &planned.settings, instructions.as_deref(), &below)?;
         planned.write()?;
 
         let verb = if applied.created { "Created" } else { "Updated" };
         println!("  {verb} {}", applied.settings.display());
         match applied.instructions {
             Some(InstructionsOutcome::Written(path)) => println!("  Created {}", path.display()),
-            Some(InstructionsOutcome::Kept(path)) => {
-                println!("  Kept {} — the template's instructions were not applied", path.display())
+            Some(InstructionsOutcome::Appended(path)) => {
+                println!("  Added the template's instructions after yours in {}", path.display())
+            }
+            Some(InstructionsOutcome::AlreadyThere(path)) => {
+                println!("  {} already holds the template's instructions", path.display())
             }
             None => {}
         }

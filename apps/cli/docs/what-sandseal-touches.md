@@ -84,7 +84,7 @@ which is revoked when the session ends.
 | Path | Written by | Contents |
 |---|---|---|
 | `.sandseal/settings.json` | you, `sandseal template apply` | Project settings, merged over the machine-wide ones. Arrays concatenate and de-duplicate; `$replace` overrides a path wholesale. `template apply` only fills in what is missing and keeps the file's key order. |
-| `.sandseal/instructions.md` | you, `sandseal template apply` | Project instructions for the agent, added after the machine-wide and inherited ones. `template apply` creates it only when it does not exist yet. |
+| `.sandseal/instructions.md` | you, `sandseal template apply` | Project instructions for the agent, added after the machine-wide and inherited ones. `template apply` creates it, or adds the template's instructions after yours when they are not in it yet. |
 | `.sandseal/hooks/` | `sandseal template apply` | Hook scripts that came with a template. A file of the same name with other content is left alone; the template's script gets the next free name. |
 | `.sandseal/state.json` | `sandseal config use` | Active profile for this project. Machine-local — add it to `.gitignore`. |
 | `.sandseal/.runtime-packages` | the sandbox | Log of packages installed at runtime inside the container, so Sandseal can suggest moving them into `dependencies` after you exit. |
