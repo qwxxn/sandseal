@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::cli::{
     self, TemplateApplyArgs, TemplateArgs, TemplateCommand, TemplatePublishArgs, TemplateTarget,
 };
+use crate::bundle;
 use crate::config::state::{self, Scope};
 use crate::config::{instructions, load, profile};
 use api::Client;
@@ -101,6 +102,14 @@ async fn show(base: &str, target: &TemplateTarget) -> Result<()> {
         println!("instructions.md:");
         println!("{text}");
     }
+    let host: Vec<String> =
+        bundle::refs(&t.settings).into_iter().filter(|(_, host)| *host).map(|(name, _)| name).collect();
+    for (name, content) in &t.scripts {
+        println!();
+        let where_ = if host.contains(name) { "runs on the host" } else { "runs in the sandbox" };
+        println!("{}{name} ({where_}):", bundle::PREFIX);
+        println!("{content}");
+    }
     Ok(())
 }
 
@@ -109,9 +118,24 @@ async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Resul
     let t = pick(&client, &args.target).await?;
     println!("  Template: {} ({})", t.name, t.scope);
 
+    let mut settings = t.settings.clone();
+    let origin = format!("Template {}", t.name);
+    let trust = args.trust_host_hooks;
+    let approval =
+        bundle::approve_host_scripts(&mut settings, &t.scripts, &origin, crate::menu::is_interactive(), |_| trust)?;
+    for name in &approval.dropped {
+        println!("  Skipped the host hook {name}: not allowed (--trust-host-hooks allows it without asking)");
+    }
+
     if args.as_profile {
         let path = profile::profile_path(&t.slug)?;
-        apply::into_profile(&path, &t.settings, t.description.as_deref(), args.force)?;
+        // A profile is used from any project, so its scripts sit beside it, named absolutely.
+        let dir = profile::profiles_dir()?.join(format!("{}.hooks", t.slug));
+        let planned = bundle::plan(&settings, &t.scripts, &dir, |name, _| name.to_string(), |p| {
+            p.display().to_string()
+        })?;
+        apply::into_profile(&path, &planned.settings, t.description.as_deref(), args.force)?;
+        planned.write()?;
         println!("  Wrote profile {}", path.display());
         if t.instructions.is_some() {
             println!("  Its instructions are not part of a profile — apply without --as-profile to write them.");
@@ -125,8 +149,16 @@ async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Resul
     } else {
         let home = dirs::home_dir().context("cannot determine home directory")?;
         let below = load::layers_below_project(project_dir, &home)?;
+        let planned = bundle::plan(
+            &settings,
+            &t.scripts,
+            &project_dir.join(".sandseal/hooks"),
+            |name, _| name.to_string(),
+            |p| p.strip_prefix(project_dir).unwrap_or(p).display().to_string(),
+        )?;
         let applied =
-            apply::into_project(project_dir, &t.settings, t.instructions.as_deref(), &below)?;
+            apply::into_project(project_dir, &planned.settings, t.instructions.as_deref(), &below)?;
+        planned.write()?;
 
         let verb = if applied.created { "Created" } else { "Updated" };
         println!("  {verb} {}", applied.settings.display());
@@ -154,7 +186,8 @@ async fn publish(base: &str, project_dir: &Path, args: TemplatePublishArgs) -> R
     // machine-specific values and secrets that have no place in something others apply.
     let settings: Value = serde_json::from_str(&std::fs::read_to_string(&settings_path)?)
         .with_context(|| format!("invalid JSON in {}", settings_path.display()))?;
-    let settings = strip_meta(settings);
+    let mut settings = strip_meta(settings);
+    let scripts = bundle::collect(&mut settings, project_dir)?;
 
     let instructions_path: PathBuf = dir.join(instructions::FILE_NAME);
     let instructions = if instructions_path.is_file() {
@@ -167,6 +200,7 @@ async fn publish(base: &str, project_dir: &Path, args: TemplatePublishArgs) -> R
         "slug": args.name,
         "settings": settings,
         "instructions": instructions,
+        "scripts": scripts,
         "replace": args.replace,
     });
     if let Some(d) = &args.description {
@@ -188,6 +222,9 @@ async fn publish(base: &str, project_dir: &Path, args: TemplatePublishArgs) -> R
     println!("  {} template {}", if created { "Published" } else { "Updated" }, t.name);
     if instructions.is_some() {
         println!("  Included {}", instructions_path.display());
+    }
+    if !scripts.is_empty() {
+        println!("  Included {} hook scripts", scripts.len());
     }
     println!("  Apply it elsewhere with `sandseal template apply {}`.", t.name);
     Ok(())

@@ -11,7 +11,8 @@ use serde_json::Value;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{cache, remotes};
+use super::{cache, hooks, remotes};
+use crate::bundle::Scripts;
 use crate::config::load::OrgLayers;
 use crate::config::validate::validate_value;
 
@@ -31,6 +32,9 @@ pub struct OrgConfig {
     pub defaults: Option<Value>,
     pub enforced: Option<Value>,
     pub instructions: Option<String>,
+    /// Hook scripts the layers reference as `bundle:<name>`; `hooks::prepare` writes them out.
+    #[serde(default)]
+    pub scripts: Scripts,
 }
 
 impl OrgConfig {
@@ -70,6 +74,17 @@ pub struct Applied {
 }
 
 impl Resolution {
+    /// Writes the organization's hook scripts out and points its layers at them, asking before
+    /// any script runs on this machine. Only for a sandbox about to be built or started.
+    pub fn prepare_hooks(&mut self, interactive: bool) -> Result<()> {
+        let Some(applied) = &mut self.applied else { return Ok(()) };
+        let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))?;
+        for warning in hooks::prepare(&home, &mut applied.config, interactive)? {
+            tracing::warn!("{warning}");
+        }
+        Ok(())
+    }
+
     /// What the CLI tells the server it applied, for the organization's audit log.
     pub fn report(&self) -> serde_json::Value {
         serde_json::json!({
@@ -130,6 +145,8 @@ struct Response {
     defaults: Option<Value>,
     enforced: Option<Value>,
     instructions: Option<String>,
+    #[serde(default)]
+    scripts: Scripts,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +167,7 @@ impl Response {
             defaults: self.defaults,
             enforced: self.enforced,
             instructions: self.instructions,
+            scripts: self.scripts,
         })
     }
 }
@@ -246,6 +264,7 @@ mod tests {
             defaults: None,
             enforced: Some(json!({ "clipboard": { "enabled": false } })),
             instructions: None,
+            scripts: Scripts::new(),
         }
     }
 

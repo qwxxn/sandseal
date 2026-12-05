@@ -21,6 +21,7 @@ pub async fn run(args: ConfigArgs) -> Result<()> {
         ConfigCommand::Delete(a) => delete(a),
         ConfigCommand::Edit(a) => edit(&project_dir, a),
         ConfigCommand::Effective(a) => effective(&project_dir, a, args.api_url.as_deref()).await,
+        ConfigCommand::Export(a) => crate::publish::export(&project_dir, a.out.as_deref()),
     }
 }
 

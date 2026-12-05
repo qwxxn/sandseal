@@ -232,6 +232,36 @@ pub fn layers_below_project(project_dir: &Path, home: &Path) -> Result<Value> {
     Ok(merge_layers(&layers))
 }
 
+/// The settings layers the user wrote — global, the directories above the project, the project
+/// and the active profile, lowest first — each with what to call it. An organization's layers
+/// are not among them: they are not the user's to publish.
+pub fn own_layers(project_dir: &Path, choice: &ProfileChoice) -> Result<Vec<(String, Value)>> {
+    let home = dirs::home_dir().context("cannot determine home directory")?;
+    let mut layers = Vec::new();
+
+    let global = home.join(".sandseal/settings.json");
+    if global.exists() {
+        layers.push(("global".to_string(), validate_settings(&global)?));
+    }
+    for (source, layer) in directory_layers(project_dir, &home)? {
+        let label = match &source {
+            LayerSource::Project(_) => "project".to_string(),
+            other => {
+                let dir = other.path().and_then(|p| p.parent()?.parent()).unwrap_or(project_dir);
+                match dir.strip_prefix(&home) {
+                    Ok(rest) => format!("~/{}", rest.display()),
+                    Err(_) => dir.display().to_string(),
+                }
+            }
+        };
+        layers.push((label, layer));
+    }
+    if let Some((name, _)) = resolve_profile(project_dir, choice)? {
+        layers.push((format!("profile {name}"), profile::load(&name)?));
+    }
+    Ok(layers)
+}
+
 /// The directories whose `.sandseal/` applies to the project, farthest first — the walk the
 /// settings layers take, including directories that have no settings.json, so files that sit
 /// beside settings.json (instructions.md) follow the same `$HOME` and `"root": true` limits.

@@ -1,4 +1,5 @@
 mod auth;
+mod bundle;
 mod cli;
 mod clipboard;
 mod config;
@@ -9,6 +10,7 @@ mod memory;
 mod menu;
 mod org;
 mod path;
+mod publish;
 mod remote;
 mod sandbox;
 mod template;
@@ -51,6 +53,7 @@ async fn main() -> Result<()> {
         Command::Gc(args) => instance::collect_garbage(args).await?,
         Command::Config(args) => config::commands::run(args).await?,
         Command::Template(args) => template::run(args).await?,
+        Command::Publish(args) => publish::run(args).await?,
         Command::Org(args) => org::run(args).await?,
         Command::Login(args) => {
             auth::device_flow::login(args.api_url.as_deref()).await?;

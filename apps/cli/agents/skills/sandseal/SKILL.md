@@ -336,6 +336,8 @@ Useful commands to hand the user, all run **on the host**:
 |---|---|
 | `sandseal config effective` | the merged result of all layers — the answer to "why is this happening" |
 | `sandseal org status` | which organization's settings apply to this project, and what they set |
+| `sandseal publish` | pick settings, instructions and hook scripts from every layer and publish them as a template or into an organization's configuration |
+| `sandseal config export --out f` | the whole setup as one bundle file, for `sandseal publish --from f` |
 | `sandseal config list` | profiles and which one is active |
 | `sandseal config show [name]` | one profile's contents |
 | `sandseal config set <name>` / `create` / `edit` / `delete` | manage profiles |

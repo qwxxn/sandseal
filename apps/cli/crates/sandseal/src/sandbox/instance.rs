@@ -370,7 +370,8 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
     let tmp_path = tmp_dir.keep();
 
     // Load and merge settings
-    let org = crate::org::config::resolve(&project_dir, args.api_url.as_deref()).await?;
+    let mut org = crate::org::config::resolve(&project_dir, args.api_url.as_deref()).await?;
+    org.prepare_hooks(crate::menu::is_interactive() && !args.headless)?;
     let profile_choice = ProfileChoice::from_flags(args.profile.as_deref(), args.no_profile);
     let resolved = load_settings(&project_dir, &profile_choice, &org)?;
     let settings = resolved.settings.clone();
@@ -581,7 +582,8 @@ pub async fn build(args: BuildArgs) -> Result<()> {
     let home = dirs::home_dir().context("cannot determine home directory")?;
 
     // The organization's layers can add dependencies, so they shape the image too.
-    let org = crate::org::config::resolve(&project_dir, args.api_url.as_deref()).await?;
+    let mut org = crate::org::config::resolve(&project_dir, args.api_url.as_deref()).await?;
+    org.prepare_hooks(crate::menu::is_interactive())?;
     let profile_choice = ProfileChoice::from_flags(args.profile.as_deref(), args.no_profile);
     let resolved = load_settings(&project_dir, &profile_choice, &org)?;
 

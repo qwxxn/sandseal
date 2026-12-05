@@ -203,6 +203,9 @@ sandseal status              Show running sandboxes
 sandseal gc                  Clean up sandboxes left behind by a killed CLI
 sandseal gc --dry-run        Report what gc would clean up
 sandseal config <cmd>        Manage configuration profiles (see above)
+sandseal config export       Your whole setup (settings, instructions, hook scripts) as one file
+sandseal template <cmd>      Browse, apply and publish settings templates
+sandseal publish             Pick from your setup and publish it as a template or to an organization
 sandseal clipboard-share setup <host>   Paste images from this machine in sandboxes on an SSH remote
 sandseal clipboard-share remove <host>  Undo that
 sandseal update              Upgrade to the latest release

@@ -4,6 +4,7 @@
 
 pub mod cache;
 pub mod config;
+mod hooks;
 pub mod remotes;
 
 use anyhow::Result;
@@ -54,6 +55,17 @@ async fn status(args: OrgStatusArgs) -> Result<()> {
     match c.instructions.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(text) => println!("\n  Instructions:\n{}", indent(text)),
         None => println!("\n  Instructions: none"),
+    }
+    let host: Vec<String> = [&c.defaults, &c.enforced]
+        .into_iter()
+        .flatten()
+        .flat_map(crate::bundle::refs)
+        .filter(|(_, host)| *host)
+        .map(|(name, _)| name)
+        .collect();
+    for (name, content) in &c.scripts {
+        let where_ = if host.contains(name) { "runs on this machine, once you approve it" } else { "runs in the sandbox" };
+        println!("\n  Hook script {name} ({where_}):\n{}", indent(content));
     }
     Ok(())
 }

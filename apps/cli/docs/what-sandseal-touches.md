@@ -24,10 +24,13 @@ changes you review with `git diff`.
 | `settings.json` | you | Machine-wide defaults: dependencies, file exclusions, workspace, network, hooks, environment. Read on every start. Sandseal never writes to it. |
 | `instructions.md` | you | Machine-wide instructions for the agent, joined with the project's and passed into its system prompt on every start. Sandseal never writes to it. |
 | `profiles/<name>.json` | `sandseal config`, `sandseal template apply --as-profile` | Named settings presets you can switch between per project. |
+| `profiles/<name>.hooks/` | `sandseal template apply --as-profile` | The hook scripts a template applied as a profile brought with it. |
 | `state.json` | `sandseal config use` | Which profile is active machine-wide. Machine-local. |
 | `tmp/<random>/` | `sandseal start` | Per-instance scratch: the generated compose override, rendered memory config, the agent instructions joined from every layer (`instructions.md`), prestart scripts, the clipboard bridge socket (`clipboard.sock`, owner-only), and placeholder directories used to mask excluded paths. One directory per sandbox run. |
 | `instances/<instance>.json` | `sandseal start` | One record per running sandbox — which containers, tmp dir and session belong to it. The CLI holds an exclusive `flock` on it while the sandbox runs, so a record whose lock is free identifies a sandbox whose CLI is gone. Deleted on a clean exit, collected by `sandseal gc` otherwise. |
 | `org-cache.json` | `sandseal start`, `build`, `config effective`, `org status` | The last organization configuration the server returned for each set of git remotes (including "none"), so a sandbox started offline gets what it had last time. Removed by `sandseal logout`. |
+| `org/<slug>/hooks/` | `sandseal start`, `build` | The hook scripts an organization's configuration runs, written out under a name that starts with a hash of their content, so a new version never overwrites one a running sandbox uses. |
+| `org/trusted-host-hooks.json` | `sandseal start`, `build`, when you approve one | SHA-256 of every organization host hook (`setupHost`, `cleanupHost`) you allowed to run on this machine. An edited script is asked about again. |
 | `clipboard-share.json` | `sandseal clipboard-share` | Port and token that SSH remotes reach this machine's clipboard with. Owner-only. Created on first use. |
 | `clipboard-share.sock` | `sandseal clipboard-share` | This machine's clipboard, served (owner-only, token required) for as long as the command or its background service runs. Removed when it stops. |
 | `clipboard-share.log` | LaunchAgent (macOS) | Output of the background service `clipboard-share setup` installs. |
@@ -82,6 +85,7 @@ which is revoked when the session ends.
 |---|---|---|
 | `.sandseal/settings.json` | you, `sandseal template apply` | Project settings, merged over the machine-wide ones. Arrays concatenate and de-duplicate; `$replace` overrides a path wholesale. `template apply` only fills in what is missing and keeps the file's key order. |
 | `.sandseal/instructions.md` | you, `sandseal template apply` | Project instructions for the agent, added after the machine-wide and inherited ones. `template apply` creates it only when it does not exist yet. |
+| `.sandseal/hooks/` | `sandseal template apply` | Hook scripts that came with a template. A file of the same name with other content is left alone; the template's script gets the next free name. |
 | `.sandseal/state.json` | `sandseal config use` | Active profile for this project. Machine-local — add it to `.gitignore`. |
 | `.sandseal/.runtime-packages` | the sandbox | Log of packages installed at runtime inside the container, so Sandseal can suggest moving them into `dependencies` after you exit. |
 

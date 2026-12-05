@@ -16,7 +16,41 @@ pub struct Template {
     pub description: Option<String>,
     pub settings: Value,
     pub instructions: Option<String>,
+    /// Hook scripts the settings reference as `bundle:<name>`.
+    #[serde(default)]
+    pub scripts: crate::bundle::Scripts,
     pub downloads: u64,
+}
+
+/// An organization the user belongs to, as `/api/orgs` lists it.
+#[derive(Debug, Deserialize)]
+pub struct OrgSummary {
+    pub slug: String,
+    pub name: String,
+    pub role: String,
+}
+
+impl OrgSummary {
+    pub fn can_manage(&self) -> bool {
+        self.role == "owner" || self.role == "admin"
+    }
+}
+
+/// The parts of an organization's configuration `sandseal publish` merges into.
+#[derive(Debug, Deserialize)]
+pub struct OrgConfiguration {
+    pub defaults: Option<Value>,
+    pub enforced: Option<Value>,
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub scripts: crate::bundle::Scripts,
+    #[serde(rename = "configVersion")]
+    pub config_version: u64,
+}
+
+#[derive(Deserialize)]
+struct OrgList {
+    orgs: Vec<OrgSummary>,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +133,23 @@ impl Client {
         if let Err(err) = self.authed(req).send().await {
             tracing::debug!("reporting template apply failed: {err}");
         }
+    }
+
+    pub async fn orgs(&self) -> Result<Vec<OrgSummary>> {
+        let res = send(self.authed(self.http.get(format!("{}/api/orgs", self.base)))).await?;
+        Ok(res.json::<OrgList>().await.context("invalid organization list")?.orgs)
+    }
+
+    pub async fn org(&self, slug: &str) -> Result<OrgConfiguration> {
+        let req = self.http.get(format!("{}/api/orgs/{slug}", self.base));
+        let res = send(self.authed(req)).await.with_context(|| format!("organization {slug}"))?;
+        res.json().await.context("invalid organization")
+    }
+
+    pub async fn update_org(&self, slug: &str, body: &Value) -> Result<OrgConfiguration> {
+        let req = self.http.patch(format!("{}/api/orgs/{slug}", self.base)).json(body);
+        let res = send(self.authed(req)).await?;
+        res.json().await.context("invalid organization")
     }
 
     pub async fn publish(&self, body: &Value) -> Result<(Template, bool)> {

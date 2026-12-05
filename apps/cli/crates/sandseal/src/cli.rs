@@ -34,6 +34,9 @@ pub enum Command {
     Config(ConfigArgs),
     /// Browse, apply and publish settings templates
     Template(TemplateArgs),
+    /// Pick from your current setup — settings, instructions, hook scripts — and publish it as a
+    /// template or into an organization's configuration
+    Publish(PublishArgs),
     /// The organization whose settings apply to a project
     Org(OrgArgs),
     /// Log in to Sandseal via browser
@@ -57,6 +60,41 @@ pub enum Command {
     ClipboardShare(ClipboardShareArgs),
     /// Update Sandseal to the latest release
     Update(UpdateArgs),
+}
+
+#[derive(Parser)]
+pub struct PublishArgs {
+    /// Project directory (defaults to current directory)
+    #[arg(default_value = ".")]
+    pub path: PathBuf,
+
+    /// Publish this bundle (from `sandseal config export`) as it is, without picking
+    #[arg(long)]
+    pub from: Option<PathBuf>,
+
+    /// Publish as a template of this name
+    #[arg(long, conflicts_with = "layer")]
+    pub template: Option<String>,
+
+    /// The organization: its template with --template, its configuration with --layer
+    #[arg(long)]
+    pub org: Option<String>,
+
+    /// Add to the organization's configuration: under members' settings (defaults) or over them (enforced)
+    #[arg(long, value_parser = ["defaults", "enforced"], requires = "org")]
+    pub layer: Option<String>,
+
+    /// One line shown in template listings
+    #[arg(long, requires = "template")]
+    pub description: Option<String>,
+
+    /// Overwrite the template; for an organization, replace its layer and instructions instead of adding to them
+    #[arg(long)]
+    pub replace: bool,
+
+    /// API server URL
+    #[arg(long, env = "SANDSEAL_API_URL")]
+    pub api_url: Option<String>,
 }
 
 #[derive(Parser)]
@@ -107,7 +145,8 @@ pub enum TemplateCommand {
     Show(TemplateTarget),
     /// Fill in the project's .sandseal/ from a template, keeping everything already set
     Apply(TemplateApplyArgs),
-    /// Publish the project's .sandseal/settings.json and instructions.md as a template
+    /// Publish the project's .sandseal/settings.json, instructions.md and hook scripts as a
+    /// template (`sandseal publish` picks from every layer instead)
     Publish(TemplatePublishArgs),
 }
 
@@ -138,6 +177,10 @@ pub struct TemplateApplyArgs {
     /// With --as-profile: overwrite a profile of the same name
     #[arg(long, requires = "as_profile")]
     pub force: bool,
+
+    /// Let the template's host hooks (setupHost, cleanupHost) run without asking
+    #[arg(long)]
+    pub trust_host_hooks: bool,
 }
 
 #[derive(Parser)]
@@ -315,6 +358,16 @@ pub enum ConfigCommand {
     Edit(ConfigNameArgs),
     /// Print the effective settings after merging all layers
     Effective(ConfigEffectiveArgs),
+    /// Write your whole setup — settings, instructions, hook scripts — as one bundle that
+    /// `sandseal publish --from` reads
+    Export(ConfigExportArgs),
+}
+
+#[derive(Parser)]
+pub struct ConfigExportArgs {
+    /// Write it to this file instead of printing it
+    #[arg(long, short)]
+    pub out: Option<PathBuf>,
 }
 
 #[derive(Parser)]
