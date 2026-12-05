@@ -7,13 +7,13 @@ mod crypto;
 mod docker;
 mod logging;
 mod memory;
-mod menu;
 mod org;
 mod path;
 mod publish;
 mod remote;
 mod sandbox;
 mod template;
+mod tui;
 mod update;
 
 use anyhow::{Context, Result};
@@ -24,27 +24,61 @@ use sandbox::instance;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // A bare `sandseal` at a terminal opens the menu, which builds a command line and hands it to
-    // the same parser; anywhere else it prints the usual help.
-    let cli = if std::env::args_os().len() == 1 && menu::is_interactive() {
-        match menu::run().await? {
-            Some(argv) => Cli::parse_from(argv),
-            None => return Ok(()),
-        }
-    } else {
-        Cli::parse()
-    };
+    // A bare `sandseal` at a terminal opens the app; anywhere else it prints the usual help.
+    if std::env::args_os().len() == 1 && tui::is_interactive() {
+        return app().await;
+    }
+    let cli = Cli::parse();
     logging::init(cli.debug);
+    let code = dispatch(cli.command).await?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
 
-    match cli.command {
+/// The app, and each command it hands over run in the plain terminal before it opens again.
+async fn app() -> Result<()> {
+    logging::init(false);
+    let project_dir = std::env::current_dir().context("cannot read the current directory")?;
+    let mut view = tui::View::default();
+
+    while let Some(argv) = tui::run(&project_dir, &mut view).await? {
+        println!("  $ {}\n", tui::shown(&argv));
+        let command = match Cli::try_parse_from(&argv) {
+            Ok(cli) => cli.command,
+            Err(err) => {
+                err.print()?;
+                if tui::back_to_app()? { continue } else { break }
+            }
+        };
+        if tui::ends_app(&command) {
+            let code = dispatch(command).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return Ok(());
+        }
+        match dispatch(command).await {
+            Ok(0) => {}
+            Ok(code) => eprintln!("\n  Exited with {code}"),
+            Err(err) => eprintln!("\nError: {err:#}"),
+        }
+        if !tui::back_to_app()? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Runs one command; the exit code to end with.
+async fn dispatch(command: Command) -> Result<i32> {
+    match command {
         Command::Start(args) => {
             if args.remote {
                 start_remote(args).await?;
             } else {
-                let code = instance::start(args).await?;
-                if code != 0 {
-                    std::process::exit(code);
-                }
+                return instance::start(args).await;
             }
         }
         Command::Build(args) => instance::build(args).await?,
@@ -69,10 +103,7 @@ async fn main() -> Result<()> {
         }
         Command::Whoami => whoami()?,
         Command::Memory(args) => memory::run(args).await?,
-        Command::Clipboard(args) => {
-            let code = clipboard::client::run(&args.args).await?;
-            std::process::exit(code);
-        }
+        Command::Clipboard(args) => return clipboard::client::run(&args.args).await,
         Command::ClipboardShare(args) => match args.command {
             None => clipboard::share::serve().await?,
             Some(cli::ClipboardShareCommand::Setup { host }) => clipboard::setup::setup(&host)?,
@@ -141,7 +172,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    Ok(())
+    Ok(0)
 }
 
 async fn start_remote(args: cli::StartArgs) -> Result<()> {

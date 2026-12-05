@@ -371,7 +371,7 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
 
     // Load and merge settings
     let mut org = crate::org::config::resolve(&project_dir, args.api_url.as_deref()).await?;
-    org.prepare_hooks(crate::menu::is_interactive() && !args.headless)?;
+    org.prepare_hooks(crate::tui::is_interactive() && !args.headless)?;
     let profile_choice = ProfileChoice::from_flags(args.profile.as_deref(), args.no_profile);
     let resolved = load_settings(&project_dir, &profile_choice, &org)?;
     let settings = resolved.settings.clone();
@@ -583,7 +583,7 @@ pub async fn build(args: BuildArgs) -> Result<()> {
 
     // The organization's layers can add dependencies, so they shape the image too.
     let mut org = crate::org::config::resolve(&project_dir, args.api_url.as_deref()).await?;
-    org.prepare_hooks(crate::menu::is_interactive())?;
+    org.prepare_hooks(crate::tui::is_interactive())?;
     let profile_choice = ProfileChoice::from_flags(args.profile.as_deref(), args.no_profile);
     let resolved = load_settings(&project_dir, &profile_choice, &org)?;
 

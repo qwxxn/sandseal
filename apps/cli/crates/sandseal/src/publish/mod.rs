@@ -26,7 +26,7 @@ pub async fn run(args: PublishArgs) -> Result<()> {
         .with_context(|| format!("project directory does not exist: {}", args.path.display()))?;
     let base = cli::resolve_api_url(args.api_url.as_deref()).to_string();
     let client = Client::required_auth(&base)?;
-    let interactive = crate::menu::is_interactive();
+    let interactive = crate::tui::is_interactive();
 
     let target = match (&args.template, &args.layer, &args.org) {
         (Some(name), _, org) => Target::Template { name: Some(name.clone()), org: org.clone() },

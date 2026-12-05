@@ -28,11 +28,6 @@ pub async fn run(args: TemplateArgs) -> Result<()> {
     }
 }
 
-/// What the interactive menu offers for `template apply` and `show`.
-pub async fn list_for_menu(base: &str) -> Result<Vec<api::Template>> {
-    Client::optional_auth(base)?.list(None).await
-}
-
 async fn list(base: &str, query: Option<&str>) -> Result<()> {
     let client = Client::optional_auth(base)?;
     let templates = client.list(query).await?;
@@ -67,7 +62,7 @@ async fn pick(client: &Client, target: &TemplateTarget) -> Result<api::Template>
         .map(|t| format!("{:8}  {}", t.scope, t.description.as_deref().unwrap_or("")))
         .collect();
 
-    if !crate::menu::is_interactive() {
+    if !crate::tui::is_interactive() {
         bail!(
             "\"{}\" matches several templates — pass --scope to choose:\n{}",
             target.name,
@@ -120,7 +115,7 @@ async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Resul
     println!("  Template: {} ({})", t.name, t.scope);
 
     // At a terminal the user picks which parts to take; `--all` and scripts take everything.
-    let interactive = crate::menu::is_interactive();
+    let interactive = crate::tui::is_interactive();
     let (mut settings, instructions) = if interactive && !args.all {
         let (project, below, into) = if args.as_profile {
             (serde_json::json!({}), serde_json::json!({}), None)

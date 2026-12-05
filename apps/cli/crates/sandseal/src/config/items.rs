@@ -129,7 +129,7 @@ pub fn label(path: &[Seg], value: &Value) -> String {
     }
 }
 
-fn mask(secret: &str) -> String {
+pub fn mask(secret: &str) -> String {
     if secret.chars().count() > 8 {
         format!("{}…", secret.chars().take(4).collect::<String>())
     } else {
