@@ -9,8 +9,10 @@ mod app;
 mod data;
 mod model;
 mod popup;
+mod flows;
 mod tabs;
 mod ui;
+mod work;
 
 use anyhow::{Context, Result};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -39,7 +41,7 @@ pub async fn run(project_dir: &Path, view: &mut View) -> Result<Option<Vec<Strin
     let data = Data::read(project_dir, &home);
     data::fetch(&tx, project_dir, data.logged_in());
 
-    let mut app = App::new(data, view);
+    let mut app = App::new(data, view, tx.clone());
     let mut terminal = open()?;
     let result = event_loop(&mut terminal, &mut app, &tx, &mut rx);
     ratatui::restore();
@@ -54,13 +56,25 @@ fn event_loop(
 ) -> Result<Option<Vec<String>>> {
     loop {
         let mut changed = false;
+        let mut flows = Vec::new();
         while let Ok(update) = rx.try_recv() {
-            app.data.apply(update);
-            changed = true;
+            match update {
+                Update::Work(event) => flows.push(app.work_event(event)),
+                other => {
+                    app.data.apply(other);
+                    changed = true;
+                }
+            }
         }
         if changed {
             app.rebuild();
         }
+        for flow in flows {
+            if let Some(done) = follow(flow, terminal, app, tx)? {
+                return Ok(done);
+            }
+        }
+        app.tick = app.tick.wrapping_add(1);
         terminal.draw(|frame| ui::draw(frame, app))?;
 
         if !event::poll(Duration::from_millis(100))? {
@@ -70,19 +84,33 @@ fn event_loop(
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        match app.key(key) {
-            Flow::Stay => {}
-            Flow::Quit => return Ok(None),
-            Flow::Run(argv) => return Ok(Some(argv)),
-            Flow::Edit(path) => {
-                ratatui::restore();
-                app.message = Some(edit(&path));
-                *terminal = open()?;
-                reload(app, tx);
-            }
-            Flow::Reload => reload(app, tx),
+        let flow = app.key(key);
+        if let Some(done) = follow(flow, terminal, app, tx)? {
+            return Ok(done);
         }
     }
+}
+
+/// Some(answer) ends the app: None to quit, a command to leave it for.
+fn follow(
+    flow: Flow,
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    tx: &UnboundedSender<Update>,
+) -> Result<Option<Option<Vec<String>>>> {
+    match flow {
+        Flow::Stay => {}
+        Flow::Quit => return Ok(Some(None)),
+        Flow::Run(argv) => return Ok(Some(Some(argv))),
+        Flow::Edit(path) => {
+            ratatui::restore();
+            app.message = Some(edit(&path));
+            *terminal = open()?;
+            reload(app, tx);
+        }
+        Flow::Reload => reload(app, tx),
+    }
+    Ok(None)
 }
 
 /// A terminal drawn on from scratch: a new one assumes a blank screen and leaves what a

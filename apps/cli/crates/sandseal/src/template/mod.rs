@@ -1,5 +1,5 @@
 pub mod api;
-mod apply;
+pub mod apply;
 mod pick;
 
 use anyhow::{bail, Context, Result};
@@ -116,14 +116,12 @@ async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Resul
 
     // At a terminal the user picks which parts to take; `--all` and scripts take everything.
     let interactive = crate::tui::is_interactive();
-    let (mut settings, instructions) = if interactive && !args.all {
+    let (settings, instructions) = if interactive && !args.all {
         let (project, below, into) = if args.as_profile {
             (serde_json::json!({}), serde_json::json!({}), None)
         } else {
-            let home = dirs::home_dir().context("cannot determine home directory")?;
-            let has_own = project_dir.join(".sandseal/instructions.md").is_file();
-            let into = if has_own { "appended to .sandseal/instructions.md" } else { ".sandseal/instructions.md" };
-            (apply::read_project(project_dir)?, load::layers_below_project(project_dir, &home)?, Some(into))
+            let (project, below) = landing(project_dir)?;
+            (project, below, Some(instructions_into(project_dir)))
         };
         let picked = pick::choose(&t.settings, t.instructions.as_deref(), &project, &below, into)?;
         (picked.settings, picked.instructions)
@@ -131,67 +129,132 @@ async fn apply(base: &str, project_dir: &Path, args: TemplateApplyArgs) -> Resul
         (t.settings.clone(), t.instructions.clone())
     };
 
-    let origin = format!("Template {}", t.name);
+    let to = if args.as_profile { ApplyTo::Profile { activate: args.activate, force: args.force } } else { ApplyTo::Project };
     let trust = args.trust_host_hooks;
-    let approval =
-        bundle::approve_host_scripts(&mut settings, &t.scripts, &origin, interactive, |_| trust)?;
-    for name in &approval.dropped {
-        println!("  Skipped the host hook {name}: not allowed (--trust-host-hooks allows it without asking)");
+    let lines = apply_parts(&client, project_dir, &t, settings, instructions, to, interactive, |_| trust).await?;
+    for line in lines {
+        println!("  {line}");
     }
-
-    if args.as_profile {
-        let path = profile::profile_path(&t.slug)?;
-        // A profile is used from any project, so its scripts sit beside it, named absolutely.
-        let dir = profile::profiles_dir()?.join(format!("{}.hooks", t.slug));
-        let planned = bundle::plan(&settings, &t.scripts, &dir, |name, _| name.to_string(), |p| {
-            p.display().to_string()
-        })?;
-        apply::into_profile(&path, &planned.settings, t.description.as_deref(), args.force)?;
-        planned.write()?;
-        println!("  Wrote profile {}", path.display());
-        if t.instructions.is_some() {
-            println!("  Its instructions are not part of a profile — apply without --as-profile to write them.");
-        }
-        if args.activate {
-            state::set_active_profile(project_dir, Scope::Project, Some(&t.slug))?;
-            println!("  Active profile: {} (project)", t.slug);
-        } else {
-            println!("  Activate it with `sandseal config set {}`.", t.slug);
-        }
-    } else {
-        let home = dirs::home_dir().context("cannot determine home directory")?;
-        let below = load::layers_below_project(project_dir, &home)?;
-        let planned = bundle::plan(
-            &settings,
-            &t.scripts,
-            &project_dir.join(".sandseal/hooks"),
-            |name, _| name.to_string(),
-            |p| p.strip_prefix(project_dir).unwrap_or(p).display().to_string(),
-        )?;
-        let applied =
-            apply::into_project(project_dir, &planned.settings, instructions.as_deref(), &below)?;
-        planned.write()?;
-
-        let verb = if applied.created { "Created" } else { "Updated" };
-        println!("  {verb} {}", applied.settings.display());
-        match applied.instructions {
-            Some(InstructionsOutcome::Written(path)) => println!("  Created {}", path.display()),
-            Some(InstructionsOutcome::Appended(path)) => {
-                println!("  Added the template's instructions after yours in {}", path.display())
-            }
-            Some(InstructionsOutcome::AlreadyThere(path)) => {
-                println!("  {} already holds the template's instructions", path.display())
-            }
-            None => {}
-        }
-        println!("  Your project and global settings win wherever they already set a value.");
-    }
-
-    client.report_apply(&t.id).await;
     Ok(())
 }
 
+pub enum ApplyTo {
+    Project,
+    Profile { activate: bool, force: bool },
+}
+
+/// What the template lands on in a project: its own settings, and what applies below them.
+pub fn landing(project_dir: &Path) -> Result<(Value, Value)> {
+    let home = dirs::home_dir().context("cannot determine home directory")?;
+    Ok((apply::read_project(project_dir)?, load::layers_below_project(project_dir, &home)?))
+}
+
+/// Where a template's instructions go in the project, said for a person.
+pub fn instructions_into(project_dir: &Path) -> &'static str {
+    if project_dir.join(".sandseal/instructions.md").is_file() {
+        "appended to .sandseal/instructions.md"
+    } else {
+        ".sandseal/instructions.md"
+    }
+}
+
+/// Writes the parts of `t` that were picked. Host hooks run only when `trusted` says so or —
+/// `interactive` — the person approves them at the prompt; the rest are left out and said so.
+/// Returns what to tell the user.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_parts(
+    client: &Client,
+    project_dir: &Path,
+    t: &api::Template,
+    mut settings: Value,
+    instructions: Option<String>,
+    to: ApplyTo,
+    interactive: bool,
+    trusted: impl Fn(&str) -> bool,
+) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    let origin = format!("Template {}", t.name);
+    let approval = bundle::approve_host_scripts(&mut settings, &t.scripts, &origin, interactive, trusted)?;
+    for name in &approval.dropped {
+        lines.push(format!("Skipped the host hook {name}: not allowed (--trust-host-hooks allows it without asking)"));
+    }
+
+    match to {
+        ApplyTo::Profile { activate, force } => {
+            let path = profile::profile_path(&t.slug)?;
+            // A profile is used from any project, so its scripts sit beside it, named absolutely.
+            let dir = profile::profiles_dir()?.join(format!("{}.hooks", t.slug));
+            let planned = bundle::plan(&settings, &t.scripts, &dir, |name, _| name.to_string(), |p| {
+                p.display().to_string()
+            })?;
+            apply::into_profile(&path, &planned.settings, t.description.as_deref(), force)?;
+            planned.write()?;
+            lines.push(format!("Wrote profile {}", path.display()));
+            if t.instructions.is_some() {
+                lines.push("Its instructions are not part of a profile — apply without --as-profile to write them.".into());
+            }
+            if activate {
+                state::set_active_profile(project_dir, Scope::Project, Some(&t.slug))?;
+                lines.push(format!("Active profile: {} (project)", t.slug));
+            } else {
+                lines.push(format!("Activate it with `sandseal config set {}`.", t.slug));
+            }
+        }
+        ApplyTo::Project => {
+            let home = dirs::home_dir().context("cannot determine home directory")?;
+            let below = load::layers_below_project(project_dir, &home)?;
+            let planned = bundle::plan(
+                &settings,
+                &t.scripts,
+                &project_dir.join(".sandseal/hooks"),
+                |name, _| name.to_string(),
+                |p| p.strip_prefix(project_dir).unwrap_or(p).display().to_string(),
+            )?;
+            let applied = apply::into_project(project_dir, &planned.settings, instructions.as_deref(), &below)?;
+            planned.write()?;
+
+            let verb = if applied.created { "Created" } else { "Updated" };
+            lines.push(format!("{verb} {}", applied.settings.display()));
+            match applied.instructions {
+                Some(InstructionsOutcome::Written(path)) => lines.push(format!("Created {}", path.display())),
+                Some(InstructionsOutcome::Appended(path)) => {
+                    lines.push(format!("Added the template's instructions after yours in {}", path.display()))
+                }
+                Some(InstructionsOutcome::AlreadyThere(path)) => {
+                    lines.push(format!("{} already holds the template's instructions", path.display()))
+                }
+                None => {}
+            }
+            lines.push("Your project and global settings win wherever they already set a value.".into());
+        }
+    }
+
+    client.report_apply(&t.id).await;
+    Ok(lines)
+}
+
 async fn publish(base: &str, project_dir: &Path, args: TemplatePublishArgs) -> Result<()> {
+    let draft = ProjectDraft { name: args.name, description: args.description, org: args.org, replace: args.replace };
+    let lines = publish_project(base, project_dir, &draft).await.map_err(|err| {
+        if crate::publish::is_taken(&err) { anyhow::anyhow!("{err} — pass --replace to overwrite it") } else { err }
+    })?;
+    for line in lines {
+        println!("  {line}");
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct ProjectDraft {
+    pub name: String,
+    pub description: Option<String>,
+    pub org: Option<String>,
+    pub replace: bool,
+}
+
+/// Publishes the project's own .sandseal/ as a template, asking nothing; a taken name is the
+/// error `publish::is_taken` recognizes. Returns what to tell the user.
+pub async fn publish_project(base: &str, project_dir: &Path, draft: &ProjectDraft) -> Result<Vec<String>> {
     let dir = project_dir.join(".sandseal");
     let settings_path = dir.join("settings.json");
     if !settings_path.is_file() {
@@ -212,37 +275,31 @@ async fn publish(base: &str, project_dir: &Path, args: TemplatePublishArgs) -> R
     };
 
     let mut body = json!({
-        "slug": args.name,
+        "slug": draft.name,
         "settings": settings,
         "instructions": instructions,
         "scripts": scripts,
-        "replace": args.replace,
+        "replace": draft.replace,
     });
-    if let Some(d) = &args.description {
+    if let Some(d) = &draft.description {
         body["description"] = json!(d);
     }
-    if let Some(org) = &args.org {
+    if let Some(org) = &draft.org {
         body["org"] = json!(org);
     }
 
     let client = Client::required_auth(base)?;
-    let (t, created) = match client.publish(&body).await {
-        Ok(result) => result,
-        Err(err) if err.to_string().contains("already exists") => {
-            bail!("{err} — pass --replace to overwrite it")
-        }
-        Err(err) => return Err(err),
-    };
+    let (t, created) = client.publish(&body).await?;
 
-    println!("  {} template {}", if created { "Published" } else { "Updated" }, t.name);
+    let mut lines = vec![format!("{} template {}", if created { "Published" } else { "Updated" }, t.name)];
     if instructions.is_some() {
-        println!("  Included {}", instructions_path.display());
+        lines.push(format!("Included {}", instructions_path.display()));
     }
     if !scripts.is_empty() {
-        println!("  Included {} hook scripts", scripts.len());
+        lines.push(format!("Included {} hook scripts", scripts.len()));
     }
-    println!("  Apply it elsewhere with `sandseal template apply {}`.", t.name);
-    Ok(())
+    lines.push(format!("Apply it elsewhere with `sandseal template apply {}`.", t.name));
+    Ok(lines)
 }
 
 /// `$schema` points editors at the schema; it is re-added on apply, so it is not part of the

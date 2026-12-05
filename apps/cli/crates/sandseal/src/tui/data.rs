@@ -72,6 +72,8 @@ pub enum Update {
     Templates(Load<Vec<Template>>),
     Org(Box<Load<Resolution>>),
     Orgs(Load<Vec<OrgSummary>>),
+    /// From what runs in the app; the app takes these, not the data.
+    Work(super::work::Event),
 }
 
 pub fn api_url() -> Option<String> {
@@ -115,6 +117,7 @@ impl Data {
                 self.read_layers();
             }
             Update::Orgs(orgs) => self.orgs = orgs,
+            Update::Work(_) => {}
         }
     }
 

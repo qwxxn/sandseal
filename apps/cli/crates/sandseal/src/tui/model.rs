@@ -4,8 +4,9 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
+use futures_util::future::BoxFuture;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub const ACCENT: Color = Color::Cyan;
 pub const DIM: Color = Color::DarkGray;
@@ -33,18 +34,55 @@ pub enum Marker {
     Warn,
 }
 
-/// Builds a command from the value a person typed.
-pub type Build = Rc<dyn Fn(&str) -> Vec<String>>;
+/// What happens with an answer: the next step.
+pub type Then<T> = Arc<dyn Fn(T) -> Action + Send + Sync>;
 
-/// What Enter on an item does. Everything ends in a command line the CLI runs, so the app
-/// cannot do anything the commands do not, and it teaches them: each is shown before it runs.
+/// Work done in the app, off the drawing thread: what it says when it is done, and what comes
+/// next — a question its answer raised, say.
+pub type Work = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<Outcome>> + Send + Sync>;
+
+pub struct Outcome {
+    pub lines: Vec<String>,
+    pub next: Option<Action>,
+}
+
+impl Outcome {
+    pub fn done(lines: Vec<String>) -> Self {
+        Outcome { lines, next: None }
+    }
+
+    pub fn then(next: Action) -> Self {
+        Outcome { lines: Vec::new(), next: Some(next) }
+    }
+}
+
+/// A value a person typed is refused with the reason, or taken.
+pub type Check = fn(&str) -> Result<(), &'static str>;
+
+pub struct CheckItem {
+    pub label: String,
+    /// Shown dimmed after the label: where it comes from, why it starts unticked.
+    pub note: String,
+    pub on: bool,
+}
+
+/// What Enter on an item does. A command either runs in the app, its output in a pane, or —
+/// when it takes the terminal, like the agent — the app steps aside for it. Questions come first
+/// and are asked here; what the app does on its own is what a command does, so each item names it.
 #[derive(Clone)]
 pub enum Action {
+    /// Leaves the app for a command that holds the terminal: the agent, a remote session.
     Run(Vec<String>),
-    Confirm { question: String, then: Box<Action> },
-    /// Asks for one value; the closure builds the command from it.
-    Input { prompt: String, initial: String, build: Build },
+    /// Runs a command here, its output in a pane.
+    Exec(Vec<String>),
+    /// Does something here: `title` while it works.
+    Work { title: String, work: Work },
+    /// `otherwise` is what No does; without it No goes back.
+    Confirm { title: String, text: String, then: Box<Action>, otherwise: Option<Box<Action>> },
+    Input { prompt: String, initial: String, check: Option<Check>, then: Then<String> },
     Choose { title: String, options: Vec<(String, Action)> },
+    /// Ticks: `then` gets the ticked indices.
+    Pick { title: String, about: Vec<String>, items: Arc<Vec<CheckItem>>, then: Then<Vec<usize>> },
     /// Opens the file in $EDITOR without leaving the app.
     Edit(PathBuf),
 }
@@ -54,12 +92,24 @@ impl Action {
         Action::Run(argv(args))
     }
 
-    pub fn confirm(question: impl Into<String>, then: Action) -> Action {
-        Action::Confirm { question: question.into(), then: Box::new(then) }
+    pub fn exec(args: &[&str]) -> Action {
+        Action::Exec(argv(args))
     }
 
-    pub fn input(prompt: &str, initial: &str, build: impl Fn(&str) -> Vec<String> + 'static) -> Action {
-        Action::Input { prompt: prompt.to_string(), initial: initial.to_string(), build: Rc::new(build) }
+    pub fn confirm(question: impl Into<String>, then: Action) -> Action {
+        Action::Confirm { title: "Sure?".into(), text: question.into(), then: Box::new(then), otherwise: None }
+    }
+
+    pub fn input(prompt: &str, initial: &str, then: impl Fn(String) -> Action + Send + Sync + 'static) -> Action {
+        Action::Input { prompt: prompt.to_string(), initial: initial.to_string(), check: None, then: Arc::new(then) }
+    }
+
+    pub fn work<F, Fut>(title: impl Into<String>, work: F) -> Action
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = anyhow::Result<Outcome>> + Send + 'static,
+    {
+        Action::Work { title: title.into(), work: Arc::new(move || Box::pin(work())) }
     }
 }
 
@@ -139,10 +189,24 @@ impl Detail {
         self.code(&text)
     }
 
-    /// What Enter runs.
-    pub fn runs(mut self, argv: &[String]) -> Self {
+    /// What Enter runs, here.
+    pub fn runs(self, argv: &[String]) -> Self {
+        self.enter("Enter runs  ", argv)
+    }
+
+    /// What Enter leaves the app for.
+    pub fn hands_off(self, argv: &[String]) -> Self {
+        self.enter("Enter leaves the app for  ", argv)
+    }
+
+    /// The command a flow of questions ends in — the same as typing it.
+    pub fn same_as(self, args: &[&str]) -> Self {
+        self.enter("Same as  ", &argv(args))
+    }
+
+    fn enter(mut self, what: &str, argv: &[String]) -> Self {
         self.0.push(Line::from(vec![
-            Span::styled("Enter runs  ", Style::new().fg(DIM)),
+            Span::styled(what.to_string(), Style::new().fg(DIM)),
             Span::styled(format!("$ {}", shown(argv)), Style::new().fg(Color::Green)),
         ]));
         self.0.push(Line::default());
@@ -173,10 +237,16 @@ pub fn item(label: impl Into<String>, hint: impl Into<String>, detail: Detail, a
     Row::Item(Item { label: label.into(), hint: hint.into(), marker: Marker::None, detail: detail.build(), action })
 }
 
-/// An item whose Enter runs one command, with the command shown under its explanation.
+/// An item whose Enter runs one command in the app, the command shown under its explanation.
 pub fn command(label: impl Into<String>, hint: impl Into<String>, detail: Detail, args: &[&str]) -> Row {
     let argv = argv(args);
-    item(label, hint, detail.runs(&argv), Some(Action::Run(argv)))
+    item(label, hint, detail.runs(&argv), Some(Action::Exec(argv)))
+}
+
+/// An item whose Enter leaves the app for a command that takes the terminal.
+pub fn handoff(label: impl Into<String>, hint: impl Into<String>, detail: Detail, args: &[&str]) -> Row {
+    let argv = argv(args);
+    item(label, hint, detail.hands_off(&argv), Some(Action::Run(argv)))
 }
 
 pub fn marked(row: Row, marker: Marker) -> Row {

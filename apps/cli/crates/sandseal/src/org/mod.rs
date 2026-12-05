@@ -4,7 +4,7 @@
 
 pub mod cache;
 pub mod config;
-mod hooks;
+pub mod hooks;
 pub mod remotes;
 
 use anyhow::Result;

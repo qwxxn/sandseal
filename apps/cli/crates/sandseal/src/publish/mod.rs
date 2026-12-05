@@ -4,8 +4,8 @@
 //! that `publish --from` reads, for doing it without a terminal.
 
 mod agent_files;
-mod capture;
-mod pick;
+pub mod capture;
+pub mod pick;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -16,7 +16,7 @@ use crate::cli::{self, PublishArgs};
 use crate::config::load::{self, ProfileChoice};
 use crate::template::api::{Client, OrgConfiguration};
 
-enum Target {
+pub enum Target {
     Template { name: Option<String>, org: Option<String> },
     OrgConfig { org: String, layer: String },
 }
@@ -52,10 +52,27 @@ pub async fn run(args: PublishArgs) -> Result<()> {
     match target {
         Target::Template { name, org } => {
             let draft = TemplateDraft { name, org, description: args.description, replace: args.replace };
-            publish_template(&client, bundle, draft, interactive).await
+            publish_template_asking(&client, bundle, draft, interactive).await
         }
         Target::OrgConfig { org, layer } => {
-            publish_org(&client, bundle, &org, &layer, args.replace, interactive).await
+            let (change, preview) = org_change(&client, bundle, &org, &layer, args.replace).await?;
+            println!();
+            for line in &preview {
+                println!("  {line}");
+            }
+            println!();
+            if interactive
+                && !dialoguer::Confirm::new()
+                    .with_prompt(format!("Publish into {org}?"))
+                    .default(true)
+                    .interact()?
+            {
+                bail!("nothing published");
+            }
+            for line in publish_org(&client, &org, &layer, change).await? {
+                println!("  {line}");
+            }
+            Ok(())
         }
     }
 }
@@ -129,59 +146,49 @@ async fn ask_target(client: &Client, only_org: Option<&str>) -> Result<Target> {
     Ok(options.swap_remove(index).0)
 }
 
-struct TemplateDraft {
-    name: Option<String>,
-    org: Option<String>,
-    description: Option<String>,
-    replace: bool,
+#[derive(Clone)]
+pub struct TemplateDraft {
+    pub name: Option<String>,
+    pub org: Option<String>,
+    pub description: Option<String>,
+    pub replace: bool,
 }
 
-fn valid_slug(slug: &str) -> bool {
+pub fn valid_slug(slug: &str) -> bool {
     let mut chars = slug.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && slug.len() <= 63
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-async fn publish_template(client: &Client, bundle: Bundle, draft: TemplateDraft, interactive: bool) -> Result<()> {
-    let name = match draft.name {
-        Some(name) => name,
-        None => dialoguer::Input::<String>::new()
-            .with_prompt("Template name")
-            .validate_with(|s: &String| {
-                if valid_slug(s) { Ok(()) } else { Err("lowercase letters, digits, '-' and '_'") }
-            })
-            .interact_text()?,
-    };
-    let description = match draft.description {
-        Some(d) => Some(d),
-        None if interactive => {
-            let d: String = dialoguer::Input::new()
-                .with_prompt("Description (optional)")
-                .allow_empty(true)
-                .interact_text()?;
-            Some(d).filter(|d| !d.trim().is_empty())
-        }
-        None => None,
-    };
+/// A publish refused because the name is taken — the one failure worth asking about.
+pub fn is_taken(err: &anyhow::Error) -> bool {
+    err.to_string().contains("already exists")
+}
 
-    let mut body = json!({
-        "slug": name,
-        "settings": bundle.settings,
-        "instructions": bundle.instructions,
-        "scripts": bundle.scripts,
-        "replace": draft.replace,
-    });
-    if let Some(d) = &description {
-        body["description"] = json!(d);
+async fn publish_template_asking(client: &Client, bundle: Bundle, mut draft: TemplateDraft, interactive: bool) -> Result<()> {
+    if draft.name.is_none() {
+        draft.name = Some(
+            dialoguer::Input::<String>::new()
+                .with_prompt("Template name")
+                .validate_with(|s: &String| {
+                    if valid_slug(s) { Ok(()) } else { Err("lowercase letters, digits, '-' and '_'") }
+                })
+                .interact_text()?,
+        );
     }
-    if let Some(org) = &draft.org {
-        body["org"] = json!(org);
+    if draft.description.is_none() && interactive {
+        let d: String = dialoguer::Input::new()
+            .with_prompt("Description (optional)")
+            .allow_empty(true)
+            .interact_text()?;
+        draft.description = Some(d).filter(|d| !d.trim().is_empty());
     }
 
-    let (template, created) = match client.publish(&body).await {
-        Ok(result) => result,
-        Err(err) if err.to_string().contains("already exists") => {
+    let lines = match publish_template(client, &bundle, &draft).await {
+        Ok(lines) => lines,
+        Err(err) if is_taken(&err) => {
+            let name = draft.name.clone().unwrap_or_default();
             let replace = interactive
                 && dialoguer::Confirm::new()
                     .with_prompt(format!("Template {name} already exists — replace it?"))
@@ -190,23 +197,48 @@ async fn publish_template(client: &Client, bundle: Bundle, draft: TemplateDraft,
             if !replace {
                 bail!("{err} — pass --replace to overwrite it");
             }
-            body["replace"] = json!(true);
-            client.publish(&body).await?
+            draft.replace = true;
+            publish_template(client, &bundle, &draft).await?
         }
         Err(err) => return Err(err),
     };
-
-    println!("  {} template {}", if created { "Published" } else { "Replaced" }, template.name);
-    if !template.scripts.is_empty() {
-        println!("  With {} hook scripts", template.scripts.len());
+    for line in lines {
+        println!("  {line}");
     }
-    println!("  Apply it with `sandseal template apply {}`.", template.name);
     Ok(())
+}
+
+/// Publishes without asking anything; a taken name is an error `is_taken` recognizes. Returns
+/// what to tell the user.
+pub async fn publish_template(client: &Client, bundle: &Bundle, draft: &TemplateDraft) -> Result<Vec<String>> {
+    let name = draft.name.as_deref().context("a template needs a name")?;
+    let mut body = json!({
+        "slug": name,
+        "settings": bundle.settings,
+        "instructions": bundle.instructions,
+        "scripts": bundle.scripts,
+        "replace": draft.replace,
+    });
+    if let Some(d) = &draft.description {
+        body["description"] = json!(d);
+    }
+    if let Some(org) = &draft.org {
+        body["org"] = json!(org);
+    }
+
+    let (template, created) = client.publish(&body).await?;
+    let mut lines = vec![format!("{} template {}", if created { "Published" } else { "Replaced" }, template.name)];
+    if !template.scripts.is_empty() {
+        lines.push(format!("With {} hook scripts", template.scripts.len()));
+    }
+    lines.push(format!("Apply it with `sandseal template apply {}`.", template.name));
+    Ok(lines)
 }
 
 /// What the organization's configuration becomes: the bundle added to the layer (lists add,
 /// values win) — or put in its place with `replace` — its instructions appended once.
-struct OrgChange {
+#[derive(Clone)]
+pub struct OrgChange {
     layer: Value,
     /// None leaves the instructions as they are.
     instructions: Option<String>,
@@ -248,28 +280,18 @@ fn merge_into_org(current: &OrgConfiguration, layer: &str, mut bundle: Bundle, r
     OrgChange { layer: merged, instructions, scripts }
 }
 
-async fn publish_org(
-    client: &Client,
-    bundle: Bundle,
-    org: &str,
-    layer: &str,
-    replace: bool,
-    interactive: bool,
-) -> Result<()> {
+/// What publishing `bundle` into the organization's `layer` would make of it, and that said for
+/// a person to confirm: the layer after, the instructions, who reads the environment.
+pub async fn org_change(client: &Client, bundle: Bundle, org: &str, layer: &str, replace: bool) -> Result<(OrgChange, Vec<String>)> {
     let current = client.org(org).await?;
     let change = merge_into_org(&current, layer, bundle, replace);
 
-    println!();
-    println!("  {org}'s {layer} layer after publishing:");
-    for line in serde_json::to_string_pretty(&change.layer)?.lines() {
-        println!("    {line}");
-    }
+    let mut lines = vec![format!("{org}'s {layer} layer after publishing:")];
+    lines.extend(serde_json::to_string_pretty(&change.layer)?.lines().map(|l| format!("  {l}")));
     if let Some(text) = &change.instructions {
-        println!();
-        println!("  Its instructions{}:", if current.instructions.is_some() { " become" } else { "" });
-        for line in text.lines() {
-            println!("    {line}");
-        }
+        lines.push(String::new());
+        lines.push(format!("Its instructions{}:", if current.instructions.is_some() { " become" } else { "" }));
+        lines.extend(text.lines().map(|l| format!("  {l}")));
     }
     let secrets: Vec<&String> = change
         .layer
@@ -278,36 +300,30 @@ async fn publish_org(
         .map(|env| env.keys().collect())
         .unwrap_or_default();
     if !secrets.is_empty() {
-        println!();
-        println!(
-            "  Every member of {org} can read these environment variables: {}",
+        lines.push(String::new());
+        lines.push(format!(
+            "Every member of {org} can read these environment variables: {}",
             secrets.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")
-        );
+        ));
     }
     let host: Vec<String> = bundle::refs(&change.layer).into_iter().filter(|(_, h)| *h).map(|(n, _)| n).collect();
     if !host.is_empty() {
-        println!("  Runs on members' machines, once each of them approves it: {}", host.join(", "));
+        lines.push(format!("Runs on members' machines, once each of them approves it: {}", host.join(", ")));
     }
-    println!();
+    Ok((change, lines))
+}
 
-    if interactive
-        && !dialoguer::Confirm::new()
-            .with_prompt(format!("Publish into {org}?"))
-            .default(true)
-            .interact()?
-    {
-        bail!("nothing published");
-    }
-
+pub async fn publish_org(client: &Client, org: &str, layer: &str, change: OrgChange) -> Result<Vec<String>> {
     let mut body = json!({ "scripts": change.scripts });
     body[layer] = change.layer;
     if let Some(text) = change.instructions {
         body["instructions"] = json!(text);
     }
     let updated = client.update_org(org, &body).await?;
-    println!("  Published into {org} ({layer}), configuration version {}", updated.config_version);
-    println!("  Members get it at their next `sandseal start` in a matching repository.");
-    Ok(())
+    Ok(vec![
+        format!("Published into {org} ({layer}), configuration version {}", updated.config_version),
+        "Members get it at their next `sandseal start` in a matching repository.".into(),
+    ])
 }
 
 #[cfg(test)]

@@ -28,7 +28,9 @@ for another project: `sandseal start ~/code/other-project`.
 
 Run `sandseal` on its own for an app with tabs — sandboxes, the settings that apply to the
 project, templates, your organization, your account. Each item explains what it is and which
-command Enter runs; the command is shown before it runs, and you are back in the app after.
+command it stands for. Everything runs inside the app — publishing your setup and applying a
+template are checklists there, a build's output streams into a pane — except what takes the
+terminal: the agent itself, a remote session, pairing.
 
 The installer downloads the binary for your platform, verifies its SHA256, puts it on
 your `PATH` and checks that Docker is usable — offering to install it if it is missing.

@@ -36,6 +36,28 @@ fn store_trusted(home: &Path, trusted: &Trusted) -> Result<()> {
         .with_context(|| format!("failed to write {}", path.display()))
 }
 
+/// The organization's host scripts this machine has not approved yet, by name and content.
+pub fn pending(home: &Path, config: &OrgConfig) -> Vec<(String, String)> {
+    let trusted = load_trusted(home);
+    let mut found: Vec<(String, String)> = Vec::new();
+    for layer in [&config.defaults, &config.enforced].into_iter().flatten() {
+        for (name, host) in bundle::refs(layer) {
+            let Some(content) = config.scripts.get(&name) else { continue };
+            if host && !trusted.sha256.contains(&bundle::digest(content)) && !found.iter().any(|(n, _)| *n == name) {
+                found.push((name, content.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// Approves these script contents on this machine, as answering yes at a start would.
+pub fn trust(home: &Path, contents: &[String]) -> Result<()> {
+    let mut trusted = load_trusted(home);
+    trusted.sha256.extend(contents.iter().map(|c| bundle::digest(c)));
+    store_trusted(home, &trusted)
+}
+
 /// Rewrites the organization's layers to run its scripts from disk. Returns warnings for host
 /// hooks left out because nobody approved them.
 pub fn prepare(home: &Path, config: &mut OrgConfig, interactive: bool) -> Result<Vec<String>> {
@@ -92,6 +114,19 @@ mod tests {
                 .map(|(n, c)| (n.to_string(), c.to_string()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn approving_in_the_app_is_what_a_start_would_have_asked() {
+        let home = tempfile::tempdir().unwrap();
+        let config = acme();
+        // Only the host hook is a question; the sandbox one never was.
+        assert_eq!(pending(home.path(), &config), vec![("vpn.sh".to_string(), "wg-quick up acme".to_string())]);
+
+        trust(home.path(), &["wg-quick up acme".to_string()]).unwrap();
+        assert!(pending(home.path(), &config).is_empty());
+        let mut config = config;
+        assert!(prepare(home.path(), &mut config, false).unwrap().is_empty(), "an approved hook needs no terminal");
     }
 
     #[test]

@@ -2,11 +2,13 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::PathBuf;
+use tokio::sync::mpsc::UnboundedSender;
 
-use super::data::Data;
-use super::model::{Action, Row};
-use super::popup::{Answer, Popup};
+use super::data::{Data, Update};
+use super::model::{shown, Action, Row};
+use super::popup::{Answer, Log, LogState, Popup};
 use super::tabs::{self, TITLES};
+use super::work::{self, Event};
 
 /// Where the user was, kept while a command runs so the app reopens there.
 #[derive(Default)]
@@ -35,10 +37,13 @@ pub struct App<'a> {
     pub popup: Option<Popup>,
     pub scroll: u16,
     pub message: Option<String>,
+    /// Counts redraws, for the spinner.
+    pub tick: usize,
+    tx: UnboundedSender<Update>,
 }
 
 impl<'a> App<'a> {
-    pub fn new(data: Data, view: &'a mut View) -> Self {
+    pub fn new(data: Data, view: &'a mut View, tx: UnboundedSender<Update>) -> Self {
         let mut app = App {
             data,
             view,
@@ -49,6 +54,8 @@ impl<'a> App<'a> {
             popup: None,
             scroll: 0,
             message: None,
+            tick: 0,
+            tx,
         };
         app.rebuild();
         app
@@ -124,8 +131,38 @@ impl<'a> App<'a> {
             }
             Err(Action::Run(argv)) => Flow::Run(argv),
             Err(Action::Edit(path)) => Flow::Edit(path),
+            Err(Action::Exec(argv)) => {
+                let stop = work::exec(argv.clone(), self.tx.clone());
+                self.popup = Some(Popup::Log(Log::new(format!("$ {}", shown(&argv)), Some(stop))));
+                Flow::Stay
+            }
+            Err(Action::Work { title, work }) => {
+                work::work(work, self.tx.clone());
+                self.popup = Some(Popup::Log(Log::new(title, None)));
+                Flow::Stay
+            }
             Err(_) => Flow::Stay,
         }
+    }
+
+    /// What runs in the app reports in.
+    pub fn work_event(&mut self, event: Event) -> Flow {
+        let Some(Popup::Log(log)) = &mut self.popup else { return Flow::Stay };
+        match event {
+            Event::Line(line) => log.lines.push(line),
+            Event::Done { ok, next } => {
+                log.state = if ok { LogState::Done } else { LogState::Failed };
+                log.stop = None;
+                if let Some(next) = next {
+                    // A question the work raised replaces its pane; a line it had to say stays
+                    // at the bottom.
+                    self.message = log.lines.last().cloned();
+                    self.popup = None;
+                    return self.perform(next);
+                }
+            }
+        }
+        Flow::Stay
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Flow {
@@ -140,6 +177,10 @@ impl<'a> App<'a> {
                 Answer::Cancel => {
                     self.popup = None;
                     Flow::Stay
+                }
+                Answer::Closed => {
+                    self.popup = None;
+                    Flow::Reload
                 }
                 Answer::Do(action) => {
                     self.popup = None;

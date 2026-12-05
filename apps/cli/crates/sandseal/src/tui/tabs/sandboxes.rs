@@ -1,7 +1,8 @@
 use serde_json::Value;
 
 use super::super::data::{Data, Load, Login};
-use super::super::model::{command, item, marked, Action, Detail, Marker, Row};
+use super::super::flows;
+use super::super::model::{command, handoff, item, marked, Action, Detail, Marker, Row};
 use super::{project_name, settings_summary};
 
 pub fn rows(data: &Data) -> Vec<Row> {
@@ -45,7 +46,7 @@ fn running(data: &Data, rows: &mut Vec<Row>) {
                     .text("Its agent runs in the terminal that started it. Enter stops and removes it — the agent in that terminal ends, the project's files stay as they are.");
                 let destroy = Action::confirm(
                     format!("Stop and remove the sandbox of {name}?"),
-                    Action::run(&["destroy", &dir]),
+                    Action::exec(&["destroy", &dir]),
                 );
                 let label = if here { format!("{name}  (this project)") } else { name };
                 rows.push(marked(item(label, short_status(&sandbox.status), detail, Some(destroy)), Marker::On));
@@ -75,7 +76,7 @@ fn this_project(data: &Data, rows: &mut Vec<Row>) {
         start = start.warn(format!("The settings do not load: {err}"));
     }
     start = settings_summary(start, &merged, data);
-    rows.push(command("Start the agent", "", start, &["start", "."]));
+    rows.push(handoff("Start the agent", "", start, &["start", "."]));
 
     if !data.profiles.is_empty() {
         let options = data
@@ -84,7 +85,7 @@ fn this_project(data: &Data, rows: &mut Vec<Row>) {
             .map(|p| (p.name.clone(), Action::run(&["start", ".", "--profile", &p.name])))
             .collect();
         let detail = Detail::new("Start with a profile").text(
-            "A profile is a named set of settings over the project's own — stricter rules for an unknown repository, more memory for a big build. This run uses the one you pick; the active profile stays as it is.",
+            "A profile is a named set of settings over the project's own — stricter rules for an unknown repository, more memory for a big build. This run uses the one you pick; the active profile stays as it is.\n\nThe agent takes this terminal: the app steps aside until it ends.",
         );
         let choose = Action::Choose { title: "Start with which profile?".into(), options };
         rows.push(item("Start with a profile…", "", detail, Some(choose)));
@@ -92,17 +93,23 @@ fn this_project(data: &Data, rows: &mut Vec<Row>) {
     if let Some((profile, _)) = &data.active {
         let detail = Detail::new("Start without the active profile")
             .text(format!("Runs once without the profile {profile}; it stays active for the next start."));
-        rows.push(command("Start without the profile", "", detail, &["start", ".", "--no-profile"]));
+        rows.push(handoff("Start without the profile", "", detail, &["start", ".", "--no-profile"]));
     }
 
     let rebuild = Detail::new("Rebuild the image, then start").text(
         "Builds the sandbox image again — after you changed dependencies or the setup hook — and starts the agent.",
     );
-    rows.push(command("Rebuild and start", "", rebuild, &["start", ".", "--rebuild"]));
+    rows.push(handoff("Rebuild and start", "", rebuild, &["start", ".", "--rebuild"]));
 
+    let org = match &data.org {
+        Load::Ready(r) => r.applied.as_ref().map(|a| &a.config),
+        _ => None,
+    };
     let build = Detail::new("Build the image only")
-        .text("Builds what start would build without starting anything — and approves the organization's host hooks, if it has any.");
-    rows.push(command("Build the image", "", build, &["build", "."]));
+        .text("Builds what start would build without starting anything, its output here. The organization's host hooks you have not approved yet are asked about first.")
+        .same_as(&["build", "."]);
+    let action = flows::build(data.project_dir.clone(), org, data.home.clone());
+    rows.push(item("Build the image", "", build, Some(action)));
 
     let remote = Detail::new("Start as a remote session").text(
         "Starts the sandbox and opens a session in the Sandseal dashboard, so you drive the agent from the browser — from your phone, say — instead of this terminal.",
@@ -111,9 +118,9 @@ fn this_project(data: &Data, rows: &mut Vec<Row>) {
         Login::In { .. } => remote,
         _ => remote.warn("Needs `sandseal login` — see the Account tab."),
     };
-    rows.push(command("Start as a remote session", "", remote, &["start", ".", "--remote"]));
+    rows.push(handoff("Start as a remote session", "", remote, &["start", ".", "--remote"]));
 
-    let destroy = Action::confirm(format!("Stop and remove every sandbox of {name}?"), Action::run(&["destroy", "."]));
+    let destroy = Action::confirm(format!("Stop and remove every sandbox of {name}?"), Action::exec(&["destroy", "."]));
     let detail = Detail::new("Destroy this project's sandboxes")
         .text("Stops and removes this project's containers and its images; the next start builds them again. The project's files and the agent's home volume stay.");
     rows.push(item("Destroy this project's sandboxes", "", detail, Some(destroy)));
@@ -126,7 +133,7 @@ fn machine(data: &Data, rows: &mut Vec<Row>) {
             .text("Finds sandboxes whose CLI is gone — a closed terminal, a crash — stops them and deletes what they left behind. None right now.");
         rows.push(command("Clean up abandoned sandboxes", "", detail, &["gc"]));
     }
-    let all = Action::confirm("Stop and remove every sandbox on this machine?", Action::run(&["destroy", "--all"]));
+    let all = Action::confirm("Stop and remove every sandbox on this machine?", Action::exec(&["destroy", "--all"]));
     let detail = Detail::new("Destroy all sandboxes").text("Stops and removes the containers of every project, running or not, and every Sandseal image. The agent's home volume stays.");
     rows.push(item("Destroy all sandboxes", "", detail, Some(all)));
 }

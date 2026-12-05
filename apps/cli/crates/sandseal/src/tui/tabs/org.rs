@@ -1,5 +1,6 @@
 use super::super::data::{Data, Load};
-use super::super::model::{argv, command, item, marked, Action, Detail, Marker, Row};
+use super::super::flows::{self, publish::Dest};
+use super::super::model::{command, item, marked, Action, Detail, Marker, Row};
 use crate::bundle;
 use crate::org::config::{ago, now, Resolution};
 
@@ -129,22 +130,18 @@ fn yours(data: &Data, rows: &mut Vec<Row>) {
         let mut detail = Detail::new(org.name.clone()).field("Slug", org.slug.clone()).field("Your role", org.role.clone()).gap().text(HOW);
         let action = if org.can_manage() {
             detail = detail.text("As its admin you can add your setup to it from here: Enter lists what you have and you tick what goes in.");
-            let slug = org.slug.clone();
-            let template = Action::input("Template name (lowercase, digits, - and _)", "", move |name| {
-                argv(&["publish", ".", "--org", &slug, "--template", name])
-            });
+            detail = detail.same_as(&["publish", ".", "--org", &org.slug]);
+            let dir = &data.project_dir;
+            let layer = |layer: &str| flows::publish::publish(dir.clone(), Dest::Layer { org: org.slug.clone(), layer: layer.into() });
             Some(Action::Choose {
                 title: format!("Add to {}", org.name),
                 options: vec![
+                    ("Add to its defaults — under members' settings".into(), layer("defaults")),
+                    ("Add to its rules — over members' settings".into(), layer("enforced")),
                     (
-                        "Add to its defaults — under members' settings".into(),
-                        Action::run(&["publish", ".", "--org", &org.slug, "--layer", "defaults"]),
+                        "Publish a template into it".into(),
+                        flows::publish::publish(dir.clone(), Dest::Template { org: Some(org.slug.clone()) }),
                     ),
-                    (
-                        "Add to its rules — over members' settings".into(),
-                        Action::run(&["publish", ".", "--org", &org.slug, "--layer", "enforced"]),
-                    ),
-                    ("Publish a template into it".into(), template),
                 ],
             })
         } else {

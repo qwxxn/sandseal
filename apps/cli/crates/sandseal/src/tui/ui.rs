@@ -29,7 +29,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(footer_line(app)), footer);
 
     if let Some(popup) = &app.popup {
-        popup.render(frame, frame.area());
+        popup.render(frame, frame.area(), app.tick);
     }
 }
 

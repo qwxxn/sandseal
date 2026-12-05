@@ -123,15 +123,15 @@ fn profiles(data: &Data, rows: &mut Vec<Row>) {
         detail = detail.gap().text(about).json(&profile::load(&p.name).unwrap_or(Value::Null));
 
         let mut options = vec![
-            ("Use it for this project".to_string(), Action::run(&["config", "set", &p.name])),
-            ("Use it for every project".to_string(), Action::run(&["config", "set", &p.name, "--global"])),
+            ("Use it for this project".to_string(), Action::exec(&["config", "set", &p.name])),
+            ("Use it for every project".to_string(), Action::exec(&["config", "set", &p.name, "--global"])),
         ];
         if let Some(path) = path {
             options.push(("Edit it".to_string(), Action::Edit(path)));
         }
         options.push((
             "Delete it".to_string(),
-            Action::confirm(format!("Delete the profile {}?", p.name), Action::run(&["config", "delete", &p.name])),
+            Action::confirm(format!("Delete the profile {}?", p.name), Action::exec(&["config", "delete", &p.name])),
         ));
         let choose = Action::Choose { title: format!("Profile {}", p.name), options };
         let hint = if active.is_some() { "active" } else { "" };
@@ -149,7 +149,7 @@ fn profiles(data: &Data, rows: &mut Vec<Row>) {
         rows.push(command(format!("Stop using {name}"), "", detail, &args));
     }
 
-    let create = Action::input("Name of the new profile", "", |name| super::super::model::argv(&["config", "create", name]));
+    let create = Action::input("Name of the new profile", "", |name| Action::exec(&["config", "create", &name]));
     let detail = Detail::new("New profile").text(format!("{about}\n\nAsks for a name and creates an empty profile; Enter on it then opens it in your editor."));
     rows.push(item("New profile…", "", detail, Some(create)));
 }
@@ -185,9 +185,7 @@ fn instructions(data: &Data, rows: &mut Vec<Row>) {
 
 fn share(rows: &mut Vec<Row>) {
     rows.push(Row::Section("Back up".into()));
-    let export = Action::input("File to write", "sandseal-setup.json", |out| {
-        super::super::model::argv(&["config", "export", "--out", out])
-    });
+    let export = Action::input("File to write", "sandseal-setup.json", |out| Action::exec(&["config", "export", "--out", &out]));
     let detail = Detail::new("Export my setup to a file")
         .text("Writes your settings, instructions and the hook scripts they run into one JSON file: a backup, or something to move to another machine. `sandseal publish --from <file>` publishes it as it is.")
         .warn("It holds your environment variables too — mind where the file goes.");

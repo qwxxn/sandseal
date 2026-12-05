@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::auth::token::{load_token, require_valid_token};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Template {
     pub id: String,
@@ -23,7 +23,7 @@ pub struct Template {
 }
 
 /// An organization the user belongs to, as `/api/orgs` lists it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct OrgSummary {
     pub slug: String,
     pub name: String,
