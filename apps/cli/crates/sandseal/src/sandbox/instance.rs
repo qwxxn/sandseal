@@ -447,16 +447,25 @@ async fn prepare_and_launch(args: &StartArgs) -> Result<StartedSandbox> {
         args.rebuild,
     ))?;
 
-    // Memory credential. Best-effort: no login, no subscription or an unreachable backend
-    // all mean "this sandbox has no memory", never a failed start.
-    let memory = crate::memory::session::open(
+    // Memory credential. No login or no memory on the account just means none; a login or a
+    // server that stopped working is asked about at a terminal, since the user counts on it.
+    let memory = crate::memory::connect::connect(
         args.api_url.as_deref(),
         &project_dir,
         &instance_name,
         settings.memory.as_ref().and_then(|m| m.project()),
         &org.report(),
+        crate::tui::is_interactive() && !args.headless,
     )
     .await;
+    let memory = match memory {
+        Ok(memory) => memory,
+        Err(err) => {
+            // Nothing else holds the tmp dir yet: the cleanup guard comes later.
+            let _ = std::fs::remove_dir_all(&tmp_path);
+            return Err(err);
+        }
+    };
     if memory.is_some() {
         crate::memory::provision::render(&tmp_path)
             .context("failed to render memory agent config")?;

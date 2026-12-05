@@ -1,4 +1,5 @@
 pub mod client;
+pub mod connect;
 pub mod mcp;
 pub mod provision;
 pub mod recall;
