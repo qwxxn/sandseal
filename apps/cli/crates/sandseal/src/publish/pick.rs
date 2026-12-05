@@ -31,7 +31,8 @@ pub fn choose(capture: &Capture, allow_environment: bool) -> Result<Bundle> {
         .collect();
     rows.extend(capture.instructions.iter().map(|i| {
         let first = i.text.lines().next().unwrap_or("").chars().take(40).collect::<String>();
-        (format!("{:<width$}  {}", format!("instructions: {first}…"), i.label), true)
+        let note = i.note.map(|n| format!(" — {n}")).unwrap_or_default();
+        (format!("{:<width$}  {}{note}", format!("instructions: {first}…"), i.label), i.preselect)
     }));
 
     let chosen = dialoguer::MultiSelect::new()

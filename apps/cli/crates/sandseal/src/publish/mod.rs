@@ -3,6 +3,7 @@
 //! to an organization's configuration. `sandseal config export` writes the same setup as a file
 //! that `publish --from` reads, for doing it without a terminal.
 
+mod agent_files;
 mod capture;
 mod pick;
 

@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+use super::agent_files;
 use crate::bundle::{self, Bundle};
 use crate::config::instructions;
 use crate::config::load::{self, ProfileChoice};
@@ -33,6 +34,10 @@ pub struct Instruction {
     /// `project`, or the file as `~/…` when it is under the home directory.
     pub label: String,
     pub text: String,
+    /// Sandseal's instruction files start checked; the agent's own global file, written for one
+    /// person and often naming them, does not.
+    pub preselect: bool,
+    pub note: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,7 +76,15 @@ pub fn capture(project_dir: &Path, choice: &ProfileChoice) -> Result<Capture> {
                 Err(_) => path.display().to_string(),
             }
         };
-        found.push(Instruction { label, text: text.trim().to_string() });
+        found.push(Instruction { label, text: text.trim().to_string(), preselect: true, note: None });
+    }
+    for (path, text) in agent_files::read(&home)? {
+        let label = match path.strip_prefix(&home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.display().to_string(),
+        };
+        let note = Some("your agent's own instructions — check them for personal details");
+        found.push(Instruction { label, text, preselect: false, note });
     }
 
     Ok(Capture { project_dir: project_dir.to_path_buf(), layers, instructions: found })
@@ -273,8 +286,13 @@ mod tests {
             project_dir: project_dir.to_path_buf(),
             layers: layers.into_iter().map(|(l, v)| (l.to_string(), v)).collect(),
             instructions: vec![
-                Instruction { label: "~/.sandseal/instructions.md".into(), text: "Be brief.".into() },
-                Instruction { label: "project".into(), text: "Use pnpm.".into() },
+                Instruction {
+                    label: "~/.sandseal/instructions.md".into(),
+                    text: "Be brief.".into(),
+                    preselect: true,
+                    note: None,
+                },
+                Instruction { label: "project".into(), text: "Use pnpm.".into(), preselect: true, note: None },
             ],
         }
     }
